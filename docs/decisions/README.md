@@ -24,20 +24,21 @@ How these relate to the other documents:
 
 | ADR | Decision | Status |
 | --- | --- | --- |
-| [0001](0001-github-app-integration.md) | Integrate as a GitHub App driven by `workflow_run` webhooks | Proposed |
-| [0002](0002-junit-artifact-results.md) | Read results from attempt-suffixed JUnit XML artifacts | Proposed |
+| [0001](0001-github-app-integration.md) | Integrate as a GitHub App driven by `workflow_run` webhooks | Accepted |
+| [0002](0002-junit-artifact-results.md) | Read results from attempt-suffixed JUnit XML artifacts | Accepted |
 | [0003](0003-django-and-python-toolchain.md) | Django, PostgreSQL and a strict Python toolchain | Accepted |
 | [0004](0004-celery-redis-background-jobs.md) | Celery with Redis as broker for background work | Accepted |
-| [0005](0005-recorded-run-recovery.md) | Recover recorded runs with a guarded claim and a scheduled sweep | Proposed |
-| [0006](0006-missed-webhook-deliveries.md) | Don't automatically recover missed webhook deliveries in the beta | Proposed |
-| [0007](0007-flake-detection-and-verdicts.md) | Detect flakes as same-revision outcome flips; three verdicts | Proposed |
-| [0008](0008-sticky-pr-comment.md) | One sticky PR comment with per-workflow sections | Proposed |
-| [0009](0009-exclude-fork-runs.md) | Exclude fork-origin runs from ingestion | Proposed |
-| [0010](0010-aws-ecs-terraform.md) | Deploy to AWS ECS Fargate with Terraform | Proposed |
+| [0005](0005-recorded-run-recovery.md) | Recover recorded runs with a guarded claim and a scheduled sweep | Accepted |
+| [0006](0006-missed-webhook-deliveries.md) | Don't automatically recover missed webhook deliveries in the beta | Accepted |
+| [0007](0007-flake-detection-and-verdicts.md) | Detect flakes as same-revision outcome flips; three verdicts | Accepted |
+| [0008](0008-sticky-pr-comment.md) | One sticky PR comment with per-workflow sections | Accepted |
+| [0009](0009-exclude-fork-runs.md) | Exclude fork-origin runs from ingestion | Accepted |
+| [0010](0010-aws-ecs-terraform.md) | Deploy to AWS ECS Fargate with Terraform | Accepted |
 
-ADRs 0003 and 0004 are accepted because the scaffold implementing them was
-reviewed and merged in PR #1. The rest come from the RFC's decision table,
-which has not been approved yet.
+ADRs 0003 and 0004 were accepted when the scaffold implementing them was
+merged in PR #1. The rest were accepted with RFC 0001 rev. 5 on 2026-12-14.
+The RFC's scope is frozen: from here on, changes found during implementation
+get a new or superseding ADR.
 
 ## Process
 

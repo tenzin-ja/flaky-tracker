@@ -1,6 +1,6 @@
 ---
-status: Proposed
-date: 2026-10-30
+status: Accepted
+date: 2026-12-14
 source: RFC 0001 D4, D13, §5.3, §5.4
 supersedes:
 superseded_by:
@@ -30,6 +30,14 @@ must never imply a failure is harmless or caused by the PR without proof.
 | Same `head_sha` for every trigger | Simple | Wrong for PR runs (merge commits) |
 | Four verdicts with a default-branch baseline (rev. 4) | Answers "is this my fault?" | Needs a baseline analysis that isn't designed yet |
 
+For the line between *Not enough history* and *No flaky history observed*:
+
+| Option | For | Against |
+| --- | --- | --- |
+| One prior observation | Verdicts appear soonest | One pass implies a reliability the evidence can't support |
+| **At least N prior attempts (N = 3)** | The verdict means something; simple to count | New tests show "Not enough history" longer |
+| At least N distinct runs | Retries within one run can't inflate history | Slower still; reruns are how flakes are observed anyway |
+
 ## Decision
 
 - **Test identity:** repository + workflow ID + suite + test key.
@@ -39,8 +47,15 @@ must never imply a failure is harmless or caused by the PR without proof.
 - **Flake event:** a test has at least one pass and one fail in one group,
   counted once per group.
 - **Window:** 30 days by run start time.
-- **Verdicts** for each failed test, in order: *Has flaky history*, *Not enough
-  history*, *No flaky history observed*.
+- **Prior observation:** an earlier accepted attempt in the window in which the
+  test ran and wasn't skipped, excluding the current attempt. Attempts of the
+  same run count separately.
+- **Verdicts** for each failed test, in order:
+  1. *Has flaky history*: any flake event in the window.
+  2. *Not enough history*: fewer than `FLAKY_MIN_OBSERVATIONS` (3) prior
+     observations.
+  3. *No flaky history observed*: at least 3 prior observations, no flip.
+- Flake events are recorded under a per-repository advisory lock.
 
 ## Consequences
 
@@ -52,6 +67,7 @@ must never imply a failure is harmless or caused by the PR without proof.
 
 ## Revisit if
 
-- Real histories show the verdicts mislead.
+- Real histories show the verdicts mislead, or that 3 observations is too
+  few or too many.
 - Default-branch comparison is designed after the beta.
 - More trigger types are supported.

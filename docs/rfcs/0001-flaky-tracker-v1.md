@@ -3,19 +3,25 @@
 | | |
 | --- | --- |
 | **Author** | Tenzin Jamyang |
-| **Status** | **Proposed draft, rev. 5 — pending review/approval** |
+| **Status** | **Accepted, rev. 5 (scope frozen 2026-12-14)** |
 | **Created** | 2026-10-20 |
-| **Updated** | 2026-10-30 |
-| **Targets (provisional)** | Local end-to-end demonstration ~2026-12-20 · AWS deploy ~2027-01-10 · public core beta ~2027-01-24 |
+| **Updated** | 2026-12-14 |
+| **Targets** | Local end-to-end demo ~late Jan 2027 · AWS deploy ~mid-Feb 2027 (see §10) |
 | **Related** | [`DESIGN.md`](../../DESIGN.md): implementation specs (API calls, limits, schema detail, comment format) |
 
 > **Reviewers:** this RFC covers *what* v1 is, its boundaries, behavior,
 > architectural decisions, risks and plan. `DESIGN.md` contains exact schemas,
 > API details and numerical limits. **`DESIGN.md` still describes rev. 4 and
 > is reconciled with this revision during M0 (§10, §16), before any affected
-> module is implemented.** Where the two disagree, this RFC is the proposed
-> source of truth, **once approved**. M0 spike findings remain unverified
-> until experiments are completed.
+> module is implemented.** Where the two disagree, this RFC is the source of
+> truth. Decision records live in [`docs/decisions/`](../decisions/README.md);
+> the implemented architecture is in
+> [`docs/architecture/`](../architecture/README.md). M0 spike findings remain
+> unverified until experiments are completed.
+>
+> **Scope freeze:** rev. 5 is the final scope revision for v1. Corrections
+> found during implementation are recorded as ADRs (and reflected here),
+> not as new features.
 
 ---
 
@@ -155,7 +161,7 @@ supported workflow; edits replace the relevant section in place:
 > | --- | --- | --- |
 > | `tests/test_auth.py::test_login_expired_token` | ⚠️ Has flaky history | Passed and failed in 2 supported same-revision groups in 30 days; check linked runs. Current failure may still be real. |
 > | `tests/test_cards.py::test_import_variant` | ◻️ No flaky history observed | 7 prior recorded observations in 30 days, no same-revision flip observed. Not proof of stability. |
-> | `tests/test_sync.py::test_backfill` | ❔ Not enough history | No earlier comparable non-skipped observation in the 30-day window. |
+> | `tests/test_sync.py::test_backfill` | ❔ Not enough history | 1 of 3 prior observations needed in the 30-day window. |
 >
 > **✅ `Lint`** — 12 reported tests passed on its current supported revision.
 
@@ -196,9 +202,10 @@ EventBridge Scheduler ──► short-lived ECS sweep task ──┘
 - **Recovery:** a recurring **EventBridge Scheduler** schedule launches a
   short-lived ECS task (same image, a Django management command) that finds
   old `pending` runs and `processing` runs whose claim is older than the hard
-  task time limit plus a safety margin, re-enqueues them and exits. No
-  always-running Celery Beat service; no scheduler embedded in the worker; no
-  GitHub delivery polling.
+  task time limit plus a safety margin, re-enqueues them and exits. The same
+  command also prunes data past the retention window in bounded batches
+  (§7). No always-running Celery Beat service; no scheduler embedded in the
+  worker; no GitHub delivery polling.
 - **AWS:** one image for web, worker and scheduled management command;
   ECR/ECS Fargate, RDS PostgreSQL, a suitably sized Redis broker, ALB/HTTPS,
   IAM/Secrets Manager, CloudWatch and Terraform. Cost, broker topology and
@@ -216,7 +223,10 @@ EventBridge Scheduler ──► short-lived ECS sweep task ──┘
 3. **Enqueue.** Use `transaction.on_commit` to publish a Celery task. This
    prevents the worker seeing uncommitted rows but is **not** an atomic
    PostgreSQL-to-Redis operation. The scheduled sweep addresses recorded runs
-   that were committed but not queued.
+   that were committed but not queued. If publishing fails (e.g. Redis is
+   down), the error is logged and the webhook still returns 2xx: the run is
+   already recorded, and a non-2xx would make GitHub record a failed delivery
+   for work that is safe.
 4. **Process with bounded execution.** Use a single worker, a conditional
    database claim, task time limits, late acknowledgement where appropriate
    and idempotent writes. A crashed or lost task may run again, and a broker
@@ -321,19 +331,29 @@ same-revision outcome flip, not a proof that the environment was identical.
   if the report captures runner-level retries). Count a group at most once.
 - **Has flaky history:** at least `FLAKY_MIN_EVENTS = 1` event in the last
   `FLAKY_WINDOW_DAYS = 30` days, with evidence linking the relevant runs.
-- **History used for other verdicts:** a previous, distinct accepted run
-  attempt for the test within the 30-day window, excluding the current
-  attempt. This measures historical observations, not default-branch health.
+- **Prior observation:** an earlier accepted run attempt in the 30-day
+  window in which this test ran and was not skipped, excluding the current
+  attempt. Attempts of the same run count separately. This measures
+  historical observations, not default-branch health.
+- **Minimum evidence:** `FLAKY_MIN_OBSERVATIONS = 3` prior observations are
+  required before a test can be reported as "No flaky history observed".
+  Configurable; revisit with real data (§11).
+- **Concurrency:** flake events are recorded under a per-repository
+  PostgreSQL advisory lock, so two results for the same group stored at the
+  same moment can't both miss the flip. Keep it until tests show unique
+  constraints and transaction semantics alone preserve correctness.
 
 **Verdicts for each failed test, in precedence order:**
 
 1. ⚠️ **Has flaky history:** observed a supported same-revision pass/fail flip.
    Does **not** clear the current PR of a real defect.
-2. ❔ **Not enough history:** no earlier eligible, non-skipped observation in
-   the 30-day window and no qualifying flake event.
-3. ◻️ **No flaky history observed:** at least one earlier observation exists,
-   but no supported same-revision flip was recorded. This does **not** mean
-   the test is stable, and **does not** mean the PR introduced a regression.
+2. ❔ **Not enough history:** fewer than `FLAKY_MIN_OBSERVATIONS` prior
+   observations and no qualifying flake event. The comment shows how many
+   exist (e.g. "1 of 3 prior observations needed").
+3. ◻️ **No flaky history observed:** at least `FLAKY_MIN_OBSERVATIONS` prior
+   observations, and no supported same-revision flip was recorded. This does
+   **not** mean the test is stable, and **does not** mean the PR introduced a
+   regression.
 
 The comment must show the observation count and window when relevant.
 Post-beta work may add default-branch baseline comparison and associated
@@ -424,13 +444,13 @@ separable from network calls for deterministic unit testing.
 | **D10. Tooling** | uv, Ruff, mypy, pytest-django | pip, flake8/black, untyped code | Automated repeatable quality checks. |
 | **D11. Missed webhooks** | No automatic redelivery; manual recovery when feasible; honest limitation | GitHub deliveries API polling/redelivery and reconciliation | Focus on durable recovery of recorded jobs first. |
 | **D12. Forks** | Exclude fork-origin runs | Trust-isolated fork histories | Avoid mixing untrusted inputs into trusted evidence. |
-| **D13. Verdicts** | Flaky / insufficient history / no flakiness observed | Default-branch baseline and "new failure" | Do not claim regression status without baseline analysis. |
+| **D13. Verdicts** | Flaky / insufficient history / no flakiness observed, with a minimum of 3 prior observations for the last | Default-branch baseline and "new failure"; one prior observation as enough history | Do not claim regression status without baseline analysis, or imply reliability from a single observation. |
 | **D14. Beta integrations** | pytest example, single non-matrix suite per workflow, "Re-run all jobs" and "Re-run failed jobs" when the test job re-runs | Jest, Go, full reruns only, matrix/shards | "Re-run failed jobs" is how developers usually retry a flaky failure; supporting it keeps the tool useful without widening the job shape. |
 | **D15. Failure data** | Store test identity/outcome/time and provenance only | Raw failure text, advanced redaction, AI | Lower privacy risk, simpler trustworthy product. |
-| **D16. Observability** | CloudWatch logs, health checks, essential alarms/metrics | Sentry, distributed tracing, elaborate dashboards | Enough evidence to operate and debug the beta. |
+| **D16. Observability** | CloudWatch logs, health checks, the defined metric set in §9 and essential alarms | Prometheus/Grafana, Sentry, distributed tracing, elaborate dashboards | Enough evidence to operate, debug and report measured results. |
 
-These decisions remain **proposed** until approved; copy significant accepted
-tradeoffs into the future `DECISIONS.md` without duplicating the whole RFC.
+These decisions were accepted with rev. 5. Significant ones have their own
+records in [`docs/decisions/`](../decisions/README.md).
 
 ## 7. Security and privacy
 
@@ -455,6 +475,11 @@ tradeoffs into the future `DECISIONS.md` without duplicating the whole RFC.
   use GitHub OIDC for deployment rather than permanent AWS keys.
 - **Django hardening:** HTTPS, appropriate secure cookies and HSTS, and
   `check --deploy` validation in CI. Protect the internal admin.
+- **Before public exposure:** signature verification, delivery dedupe, request
+  size limits and safe parsing are in place before any deployment receives
+  real webhooks.
+- **Retention:** test results older than 90 days are deleted by the scheduled
+  command (§5.1) in bounded batches; flake events follow their test results.
 
 ## 8. Risks and mitigations
 
@@ -462,12 +487,12 @@ tradeoffs into the future `DECISIONS.md` without duplicating the whole RFC.
 | --- | --- | --- | --- | --- |
 | R1 | Maintainers do not complete the upload step | Med | High | One verified pytest snippet; actionable setup/missing-artifact errors; onboarding trial |
 | R2 | Flaky classifications are misleading | Med | High | Explicit comparison groups, clear non-regression wording, deterministic fixtures and manual evidence audit |
-| R3 | Rerun artifact provenance (full or failed-jobs), test-job detection per attempt, or PR merge-commit assumptions fail | Med | High | M0 live spikes; fail closed; if failed-jobs reruns can't be attributed reliably, fall back to full reruns only before M2 |
+| R3 | Rerun artifact provenance (full or failed-jobs), test-job detection per attempt, or PR merge-commit assumptions fail | Med | High | M0 live spikes; fail closed; if failed-jobs reruns can't be attributed reliably, fall back to full reruns only before M1 |
 | R4 | GitHub delivery never reaches service | Med | Med | Explicit beta limitation; manual delivery redelivery or later reconciliation; no completeness guarantee |
 | R5 | Dangerous archive, oversized report or sensitive identifiers | Med | High | Safe parser, bounded inputs, no failure text retention, escaping and tenant isolation |
 | R6 | Worker crashes, is stopped mid-job by a deploy, or enqueue publishing fails | High | High | Durable run rows, idempotent writes, time limits, conditional final write, scheduled stale-run sweep and fault injection (run in a Linux container; Celery time limits are not enforced under `--pool=solo`) |
 | R7 | School, job applications and new tooling extend timeline | High | High | Hour ranges, scope freeze, resume-ready local checkpoint, re-estimate each milestone |
-| R8 | AWS fixed costs exceed beta budget | Med | High | Up-front cost estimate/cap, AWS Budget alerts, minimum viable service sizes, teardown plan |
+| R8 | AWS fixed costs exceed beta budget | Med | High | Cost estimate before provisioning (§9), AWS Budget alerts, smallest service sizes, no NAT gateway, documented `terraform destroy` when idle, local demo as the default way to show the system |
 | R9 | Unintended second worker (e.g. overlapping deploy) causes duplicate comment updates or stale state writes | Med | High | Stop-before-start worker deploys, conditional final write, PR-scoped serialization, duplicate/stale tests, explicit scaling boundary |
 | R10 | Uninstalled or removed repo continues to be processed | Med | High | Permission checks, lifecycle deactivation, data deletion, bounded token lifetime |
 | R11 | API rates/permissions stop processing | Med | Med | Pagination, GitHub response-aware backoff and actionable errors |
@@ -497,9 +522,27 @@ features later.
 - **Cloud/operations:** AWS deploy is provisioned through Terraform, CI/CD
   authenticates via OIDC, health/logging/at least one useful alert is verified,
   and the application can be redeployed from documented steps.
-- **Observability:** record processing duration, errors/retries, backlog age,
-  and webhook-to-comment latency. Set numerical service objectives after
-  observing real load, not before.
+- **Observability:** CloudWatch metrics (or structured log fields) for:
+  webhook acknowledgement latency; webhook-to-comment latency; age of the
+  oldest pending run; processed/failed run counts; sweep re-enqueues;
+  suppressed duplicate deliveries. Artifact parse duration and slow queries
+  are logged as structured fields. Set numerical objectives after observing
+  real load, not before.
+- **Failure injection (published):** a `docs/reliability.md` records, for each
+  scenario, how it was triggered, the expected behavior and the observed
+  result: duplicate delivery (no duplicate effects or comments); Redis
+  unavailable after commit (sweep enqueues later); worker killed mid-job
+  (stale run recovered); GitHub rate limit (deferred and retried); malformed
+  or oversized artifact (rejected within limits); older run completing late
+  (newer section intact); new PR commit during processing (stale results not
+  published).
+- **Load test:** one small, reproducible load test after the AWS deploy
+  (e.g. a burst of signed synthetic deliveries), with the script and results
+  in the repository.
+- **Cost:** an estimated monthly cost before provisioning (current rough
+  estimate: about $50–70/month idle, dominated by the ALB, RDS, Fargate and
+  Redis; to be checked with the AWS Pricing Calculator), an AWS Budget alert,
+  and a documented teardown and re-create procedure.
 
 **Adoption outcomes (not release gates):**
 
@@ -512,51 +555,52 @@ features later.
 
 ## 10. Plan and resume-ready checkpoints
 
-Planning capacity: approximately **10 focused hours/week** (may vary with
-finals, other projects and recruiting). Estimates below include code review,
-manual verification and learning time; ranges are not guarantees. Dates are
-provisional and must be reset when a spike or deployment blocker invalidates
-an assumption. **M0 is already underway; do not restart it.**
+Planning capacity: approximately **10 focused hours/week**, varying with
+school, work and recruiting. Milestones are defined by completion criteria;
+target dates exist only for the two resume checkpoints and are re-set if a
+spike or blocker invalidates an assumption. The original rev. 4/5 dates
+(core beta in January) were missed; M0 was still open on 2026-12-14.
 
-| Milestone | Effort | Target window | Scope | Exit criteria |
-| --- | --- | --- | --- | --- |
-| **M0. Setup & spikes** | ~8–9 h total | Oct 22 – Nov 8 | Existing scaffold and RFC; register App; webhook tunnel to the local machine; capture real payloads; test full and failed-jobs rerun artifacts and PR commit association; reconcile `DESIGN.md` with rev. 5 (~2–3 h, §16) | Findings and sanitized fixtures recorded; unsupported assumptions called out; `DESIGN.md` matches the approved RFC |
-| **M1. Durable webhook intake** | 8–12 h | Nov 9 – 15 | Installation state, signature check, delivery/run models and migrations, webhook dedupe, basic fork and revocation checks | Repeated delivery creates one recorded attempt; lifecycle/security tests pass |
-| **M2. Ingestion and background jobs** | 18–25 h | Nov 16 – Dec 6 | GitHub auth/API pagination, Celery/Redis, artifact provenance, bounded safe JUnit ingest, idempotent storage, basic retries | Real playground history saved; repeated processing creates no duplicate effects; unsupported reports explicit |
-| **M3. Classification + PR comments** | 14–20 h | Dec 7 – 20 | Same-revision flake events, 3 verdicts, comment upsert/serialization, current-head safety and automated fixtures | **Local end-to-end resume-ready demo** with a real PR and intentional rerun flake |
-| **M4. First AWS deployment** | 20–30 h | Dec 21 – Jan 10 | Terraform ECR/ECS web+worker (stop-before-start worker deploys), RDS, broker, ALB/HTTPS, IAM/Secrets, OIDC CI/CD, CloudWatch, EventBridge Scheduler recovery task, cost controls | **Cloud-deployed resume-ready service**; can redeploy, trace a run, kill/recover a worker |
-| **M5. Hardening → core beta** | 10–16 h | Jan 11 – 24 | E2E failure tests, security checks, setup docs, external onboarding trial, fixes from first feedback if available | Technical beta released; installation demonstrated; external adoption not required to pass |
-| **M6. Post-beta iteration** | Not precommitted | After core beta | Additional workflows, better main-branch comparisons, scaling, observability and user-driven changes; AI only if justified | Prioritized by observed pain; own RFC/ADRs as warranted |
+| Milestone | Scope | Completion criteria |
+| --- | --- | --- |
+| **M0. Setup & spikes** (in progress) | Register the App; webhook tunnel to the local machine (raw body preserved); capture real payloads; full and failed-jobs rerun spikes and PR commit association (§13); reconcile `DESIGN.md` with rev. 5 (§16) | Findings and sanitized fixtures recorded; `DESIGN.md` matches this RFC |
+| **M1. Walking skeleton** | Signature verification, delivery dedupe, run recording with `on_commit` enqueue and conditional claim → artifact discovery → safe JUnit ingest → verdict → PR comment, for the playground's supported workflow | A real playground PR gets one correct comment, end to end, locally |
+| **M2. Detection correctness** | Attempt provenance (incl. failed-jobs reruns), comparison groups, flake events, the three verdicts with minimum evidence, comment ordering and stale-head rules, integration tests | Fixture suite covers every verdict and provenance case; **local end-to-end resume-ready demo** with an intentional rerun flake (target: late January) |
+| **M3. Cloud deployment** | Terraform: ECR, ECS web + one worker (stop-before-start), RDS, Redis, ALB/ACM, Secrets Manager, CloudWatch, EventBridge Scheduler task; OIDC deploys; cost estimate, budget alert, teardown docs | **Cloud-deployed resume-ready service**: redeployable from docs, a run traceable in logs (target: mid-February) |
+| **M4. Reliability** | Retries and rate-limit handling, recovery sweep, conditional final write, comment race protections, lifecycle and revocation; failure-injection runs | `docs/reliability.md` published with every §9 scenario passing |
+| **M5. Operational readiness** | Metric set and alarms (§9), retention pruning, load test | Metrics visible; load-test script and results in the repo |
+| **M6. Portfolio release** | Setup docs, architecture diagrams, recorded demo, onboarding trial with an external maintainer | Technical beta released; external adoption is a goal, not a gate |
 
-**Resume reporting:** After M3, describe only completed, reproducible local
-end-to-end functionality. After M4, explicitly claim AWS/Terraform operations
-*only if* actually deployed and tested. Installation counts, uptime, accuracy
-and throughput appear on the resume only when measured. Use the actual status
+Basic security protections (§7, "Before public exposure") are part of M1, so
+they exist before M3 exposes an endpoint.
+
+**After v1 (not precommitted):** more workflow shapes, default-branch
+comparison, scaling and user-requested changes; AI only if justified, each
+with its own ADRs.
+
+**Resume reporting:** After M2, describe only completed, reproducible local
+end-to-end functionality. After M3, claim AWS/Terraform operations *only if*
+actually deployed and tested. Installation counts, uptime, accuracy and
+throughput appear on the resume only when measured. Use the actual status
 (`in development` or `deployed`) rather than projected features.
 
-**M5 acceptance scenarios:** deterministic pass/fail flip on a full rerun and
-on a "Re-run failed jobs" attempt; a failed-jobs rerun in which the test job
-did not re-run (no new observation, section unchanged); insufficient history;
-no observed flake; malformed/oversized report; bad signature; duplicate
-delivery/task; crashed worker and recovered recorded job; worker stopped
-mid-job by a deploy; stale execution finishing after a newer one (final write
-discarded); commit-before-enqueue recovery; stale PR head; a `push` run for a
-PR's commit (no comment change); simulated concurrent comment creation/update;
-repository removal or installation suspension; missing report, and proper
-handling of unsupported matrix inputs.
+**Acceptance scenarios (M2–M4):** deterministic pass/fail flip on a full rerun
+and on a "Re-run failed jobs" attempt; a failed-jobs rerun in which the test
+job did not re-run (no new observation, section unchanged); insufficient
+history (below the minimum); no observed flake; malformed/oversized report;
+bad signature; duplicate delivery/task; crashed worker and recovered recorded
+job; worker stopped mid-job by a deploy; stale execution finishing after a
+newer one (final write discarded); commit-before-enqueue recovery; stale PR
+head; a `push` run for a PR's commit (no comment change); simulated
+concurrent comment creation/update; repository removal or installation
+suspension; missing report, and proper handling of unsupported matrix inputs.
 
-**Checkpoint after M2 (around Dec 6):** if real reports cannot be stored
-end-to-end, stop expanding the architecture and re-plan M3–M5 based on actual
-blockers. Do not remove correctness or security just to meet a calendar date.
-
-**Ordering change:** Unlike rev. 4's deploy-before-detection plan, rev. 5
-builds one complete local GitHub→database→verdict→comment path *before* the AWS
-deploy. This makes the feature demonstrable sooner and prevents the cloud
-milestone from blocking a working resume project. Deployment and operating
-experience remain mandatory for the planned cloud checkpoint.
+**Checkpoint after M1:** if the walking skeleton can't produce a comment from
+a real run, stop expanding the architecture and re-plan based on the actual
+blockers. Do not remove correctness or security just to meet a date.
 
 Work on feature branches, review through PRs, keep `main` protected and CI-
-gated. Each milestone must include an acceptance demonstration and a short
+gated. Each milestone ends with an acceptance demonstration and a short
 architecture review.
 
 ## 11. Open questions / decisions to validate
@@ -567,14 +611,15 @@ architecture review.
    how to tell whether the test-producing job ran in a failed-jobs rerun.
 3. Confirm artifact upload action version and JUnit XML behavior with pytest
    (especially skipped/failed test commands).
-4. Before M4, select and price Redis broker topology (managed service versus
+4. Before M3, select and price Redis broker topology (managed service versus
    a carefully configured container), and set a monthly AWS spending cap.
 5. Confirm the EventBridge schedule interval, sweep safety margin, ECS stop
    timeout and Celery soft/hard/visibility timeouts through crash tests,
    rather than assigning them arbitrary values here. The sweep threshold must
    exceed the hard time limit.
-6. Revisit 30-day retention, `FLAKY_MIN_EVENTS`, and verdict wording after
-   testing with real histories. Default 90-day retention is a tentative cap.
+6. Revisit the 30-day window, `FLAKY_MIN_EVENTS`, `FLAKY_MIN_OBSERVATIONS`
+   (3) and verdict wording after testing with real histories. 90-day
+   retention is a tentative cap.
 7. Reconcile `DESIGN.md` to the decisions in §16 during M0, before
    implementation of affected modules.
 8. Choose a webhook tunnel for local development and confirm it forwards the
@@ -592,7 +637,7 @@ architecture review.
 - Can the v1 XML/file limits be enforced without full streaming, including
   decompression bombs and malicious archive paths?
 - Is the AWS bill tolerable for an always-available low-traffic product?
-- Are M2–M4 time ranges credible *including* manual learning and debugging?
+- Are the milestone targets credible *including* manual learning and debugging?
 - Does the three-verdict system convey the evidence without implying
   unproven safety or regression causality?
 
@@ -637,7 +682,13 @@ architecture review.
   Scheduler recovery task confirmed; "Re-run failed jobs" supported when the
   test job re-runs; `pull_request`-only comment rule; PR revision provenance
   clarified; webhook tunnel and `DESIGN.md` reconciliation added to M0.
-  Still a draft pending review.
+- **2026-12-14:** Rev. 5 accepted and scope frozen after a second review:
+  minimum evidence for "No flaky history observed" (3 prior observations);
+  defined metric set, published failure-injection results, load test and
+  cost controls (§9); webhook returns 2xx when enqueue fails; retention
+  pruning by the scheduled command; per-repo lock kept; milestones
+  reorganized around a walking skeleton with completion criteria; document
+  references fixed.
 
 ## 15. Review responses
 
@@ -694,6 +745,7 @@ controls how the v1 contract differs from rev. 4.
 
 **Before coding against rev. 5:** review any schema, endpoint, acceptance
 criteria, configuration, Terraform resource or comment template in `DESIGN.md`
-that contradicts the table. Record substantive approved decisions in
-`DECISIONS.md` after acceptance. `ARCHITECTURE.md` should describe only the
-implementation that actually exists, not this proposed target state.
+that contradicts the table. Substantive decisions are recorded in
+[`docs/decisions/`](../decisions/README.md);
+[`docs/architecture/`](../architecture/README.md) describes only the
+implementation that actually exists, not this target state.
