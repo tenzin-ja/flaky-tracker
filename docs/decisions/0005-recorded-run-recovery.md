@@ -1,6 +1,6 @@
 ---
-status: Proposed
-date: 2026-10-30
+status: Accepted
+date: 2026-12-14
 source: RFC 0001 rev. 5 D3, D7, T1, T2, §5.1, §5.2
 supersedes:
 superseded_by:
@@ -57,7 +57,10 @@ always-on Celery Beat service. Neither was approved; rev. 5 simplifies both.
 - A recurring EventBridge Scheduler schedule launches a short-lived ECS task
   running a management command. It re-enqueues `pending` runs and
   `processing` runs whose claim is older than the hard time limit plus a
-  safety margin.
+  safety margin. The same command prunes data past the retention window in
+  bounded batches.
+- If publishing the task fails, the webhook still returns 2xx: the run is
+  recorded and the sweep will enqueue it.
 - The worker service deploys stop-before-start (minimum healthy 0%, maximum
   100%) so two workers never overlap.
 

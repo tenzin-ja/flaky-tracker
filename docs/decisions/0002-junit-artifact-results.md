@@ -1,6 +1,6 @@
 ---
-status: Proposed
-date: 2026-10-30
+status: Accepted
+date: 2026-12-14
 source: RFC 0001 D2, D14, D15, §4, §5.3
 supersedes:
 superseded_by:

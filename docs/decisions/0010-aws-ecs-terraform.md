@@ -1,6 +1,6 @@
 ---
-status: Proposed
-date: 2026-10-30
+status: Accepted
+date: 2026-12-14
 source: RFC 0001 rev. 5 D7, D9, D16, T1, T7, §5.1
 supersedes:
 superseded_by:
@@ -42,7 +42,11 @@ autoscaling and multi-AZ are deferred.
 
 ## Consequences
 
-- A monthly cost even with no users; needs a budget alert and a teardown plan.
+- A monthly cost even with no users: roughly $50–70 idle (ALB, RDS, Fargate,
+  Redis; estimate to be checked with the AWS Pricing Calculator before
+  provisioning). Mitigations: no NAT gateway, smallest sizes, an AWS Budget
+  alert, a documented `terraform destroy` / re-create procedure, and the local
+  demo as the default way to show the system.
 - The Redis option (managed or container) and network layout are still open
   (RFC §11).
 - Deploys must run migrations before updating services.
