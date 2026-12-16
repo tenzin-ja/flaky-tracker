@@ -5,7 +5,7 @@
 | **Author** | Tenzin Jamyang |
 | **Status** | **Accepted, rev. 5 (scope frozen 2026-12-14)** |
 | **Created** | 2026-10-20 |
-| **Updated** | 2026-12-14 |
+| **Updated** | 2026-12-15 |
 | **Targets** | Local end-to-end demo ~late Jan 2027 · AWS deploy ~mid-Feb 2027 (see §10) |
 | **Related** | [`DESIGN.md`](../../DESIGN.md): implementation specs (API calls, limits, schema detail, comment format) |
 
@@ -622,8 +622,9 @@ architecture review.
    retention is a tentative cap.
 7. Reconcile `DESIGN.md` to the decisions in §16 during M0, before
    implementation of affected modules.
-8. Choose a webhook tunnel for local development and confirm it forwards the
-   raw request body unchanged (signature verification depends on it).
+8. ~~Choose a webhook tunnel for local development and confirm it forwards the
+   raw request body unchanged (signature verification depends on it).~~
+   **Resolved 2026-12-15:** ngrok (§13).
 
 ## 12. Questions for reviewers
 
@@ -641,7 +642,7 @@ architecture review.
 - Does the three-verdict system convey the evidence without implying
   unproven safety or regression causality?
 
-## 13. Spike findings (M0 — unverified)
+## 13. Spike findings (M0 — in progress)
 
 - **Full rerun provenance:** when a workflow is rerun, which artifacts from
   previous attempts appear in artifact listings? Can attempt-suffixed names
@@ -660,7 +661,17 @@ architecture review.
 - **Webhook validation:** capture sanitized genuine deliveries through the
   local tunnel, verify signature processing and manual redelivery/dedupe
   behavior. Automatic
-  discovery/redelivery is *not* in beta. **_TBD_**
+  discovery/redelivery is *not* in beta.
+  - **Tunnel (2026-12-15):** ngrok forwards the raw body unchanged. Four test
+    bodies, including irregular whitespace, `1.0`, escaped and literal Unicode,
+    duplicate keys and a 2 MB payload, arrived with matching SHA-256 hashes.
+    smee.io was ruled out because its client re-serializes the JSON.
+  - **Deliveries (2026-12-15):** `ping`, `installation` and `workflow_run`
+    arrived with body sizes matching `Content-Length`. One run sends separate
+    `requested`, `in_progress` and `completed` deliveries, each with its own
+    GUID. A manual redelivery keeps the original GUID.
+  - **Remaining:** signature verification, dedupe behavior and sanitized
+    fixtures. **_TBD_**
 - **Artifact parser feasibility:** capture a small real pytest JUnit report
   and confirm test names/outcomes and artifact upload action behavior.
   **_TBD_**

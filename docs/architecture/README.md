@@ -1,5 +1,5 @@
 ---
-updated: 2026-10-30
+updated: 2026-12-15
 milestone: M0
 ---
 
@@ -113,9 +113,11 @@ recovery sweep.
 
 ## External integrations
 
-None are active. `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_PRIVATE_KEY_PATH` and
-`GITHUB_WEBHOOK_SECRET` are read but unused, and the GitHub App is not yet
-registered. `LLM_API_KEY` and `LLM_MODEL` are read but unused.
+None are active in the code. A development GitHub App is registered and
+installed on the `flaky-playground` test repository, but nothing in this
+repository handles its webhooks yet. `GITHUB_APP_CLIENT_ID`,
+`GITHUB_APP_PRIVATE_KEY_PATH` and `GITHUB_WEBHOOK_SECRET` are read but unused.
+`LLM_API_KEY` and `LLM_MODEL` are read but unused.
 
 ## Security in place
 
@@ -144,12 +146,12 @@ Not yet in place: webhook signature verification, request size limits and
 
 ## Known limitations
 
-- Nothing user-facing works yet: the App can't be installed, receive events or
-  post comments.
+- Nothing user-facing works yet: the service can't receive events or post
+  comments.
 - No crash recovery exists, because no work is processed.
 - No deployment: the image is built in CI but not pushed or run anywhere.
-- `DESIGN.md` still describes RFC rev. 4. The RFC is a rev. 5 draft, and the
-  two are reconciled during M0.
+- `DESIGN.md` still describes RFC rev. 4. RFC rev. 5 is accepted, and the two
+  are reconciled during M0.
 
 ## Keeping this document current
 
