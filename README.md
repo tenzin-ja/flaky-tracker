@@ -61,7 +61,7 @@ running the worker outside Docker.
 config/          Django project: settings, URLs, Celery app, WSGI
 core/            Shared pieces (health check)
 tests/           pytest suite
-  fixtures/      Sample JUnit XML reports used by parser tests
+  fixtures/      Sample JUnit XML reports and GitHub webhook payloads
 docs/rfcs/       Design decisions (RFCs)
 ```
 

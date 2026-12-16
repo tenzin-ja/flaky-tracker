@@ -27,6 +27,7 @@ product behavior has been implemented yet.
 | Local Postgres 18 and Redis 8 | Implemented | `docker-compose.yml` |
 | CI: lint, format, types, migration check, tests, image build | Implemented | `.github/workflows/ci.yml` |
 | JUnit XML fixtures | Implemented (no parser uses them yet) | `tests/fixtures/junit/` |
+| GitHub webhook fixtures | Implemented (no webhook code uses them yet) | `tests/fixtures/webhooks/` |
 | GitHub App and LLM settings | Partial: read from the environment, unused | `config/settings.py` |
 | Webhook endpoint and signature verification | Planned | — |
 | Data model (installations, runs, results, comments) | Planned | — |
@@ -72,7 +73,9 @@ core/
 tests/
   test_health.py   /healthz responds, rejects POST
   test_setup.py    database reachable, no missing migrations, Celery reads Django settings
+  test_webhook_fixtures.py  webhook fixtures are sanitized and have the needed fields
   fixtures/junit/  sample and malicious JUnit XML reports
+  fixtures/webhooks/  sanitized GitHub webhook payloads
 manage.py
 ```
 
