@@ -5,7 +5,7 @@
 | **Author** | Tenzin Jamyang |
 | **Status** | **Accepted, rev. 5 (scope frozen 2026-12-14)** |
 | **Created** | 2026-10-20 |
-| **Updated** | 2026-12-15 |
+| **Updated** | 2026-12-16 |
 | **Targets** | Local end-to-end demo ~late Jan 2027 · AWS deploy ~mid-Feb 2027 (see §10) |
 | **Related** | [`DESIGN.md`](../../DESIGN.md): implementation specs (API calls, limits, schema detail, comment format) |
 
@@ -575,8 +575,9 @@ Basic security protections (§7, "Before public exposure") are part of M1, so
 they exist before M3 exposes an endpoint.
 
 **After v1 (not precommitted):** more workflow shapes, default-branch
-comparison, scaling and user-requested changes; AI only if justified, each
-with its own ADRs.
+comparison, scaling and user-requested changes; preserving reports that a re-run
+would remove ([ADR 0011](../decisions/0011-reports-lost-to-reruns.md)); AI only
+if justified, each with its own ADRs.
 
 **Resume reporting:** After M2, describe only completed, reproducible local
 end-to-end functionality. After M3, claim AWS/Terraform operations *only if*
@@ -646,18 +647,35 @@ architecture review.
 
 - **Full rerun provenance:** when a workflow is rerun, which artifacts from
   previous attempts appear in artifact listings? Can attempt-suffixed names
-  be reused safely? **_TBD_**
+  be reused safely?
+  - **Observed (2026-12-15 and 2026-12-16, one `pull_request` run):** the run ID
+    stayed the same and `run_attempt` increased. Both times "Re-run all jobs" was
+    used, only the new attempt's artifact remained; earlier ones were no longer
+    listed, and fetching them by ID returned 404. See
+    [ADR 0011](../decisions/0011-reports-lost-to-reruns.md).
+  - Re-runs sent `in_progress` and `completed` deliveries, but no `requested`.
 - **"Re-run failed jobs" behavior:** in the playground, add a second job
   (e.g. lint) and test two cases: (a) the test job failed and is re-run;
   (b) only the other job failed, so the test job is not re-run. For each,
   record the artifact list, the attempt's jobs (`/attempts/{n}/jobs` and each
   job's `run_attempt`) and the webhook payload. Specify how to tell whether
   the test job ran in the attempt; if no reliable signal exists, fall back to
-  full reruns only (R3). **_TBD_**
+  full reruns only (R3).
+  - **Observed (2026-12-16), test job failed and was re-run:** the earlier
+    attempt's artifact was kept, so `test-results-unit-2` and
+    `test-results-unit-3` were listed together. The job's `run_attempt` was 3.
+  - **Remaining:** both cases with a second job in the workflow. **_TBD_**
 - **PR versus push revision identity:** capture `workflow_run.head_sha`,
   the PR's head/base SHAs, repository IDs, `pull_requests` (including on a
   `push` run for a branch with an open PR), and print `$GITHUB_SHA` and
-  `git rev-parse HEAD` in each attempt of a re-run PR workflow. **_TBD_**
+  `git rev-parse HEAD` in each attempt of a re-run PR workflow.
+  - **Observed (same run):** `workflow_run.head_sha` was the PR's head commit,
+    and `pull_requests` listed the PR. According to the checkout logs, all four
+    attempts tested the same merge commit, which isn't in the payload. GitHub
+    documents that re-runs use the original event's `GITHUB_SHA`. Two tests
+    passed in some attempts and failed in others.
+  - **Remaining:** a re-run after the base branch moves, and the `push` run
+    cases. **_TBD_**
 - **Webhook validation:** capture sanitized genuine deliveries through the
   local tunnel, verify signature processing and manual redelivery/dedupe
   behavior. Automatic

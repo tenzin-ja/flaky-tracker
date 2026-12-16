@@ -34,9 +34,11 @@ How these relate to the other documents:
 | [0008](0008-sticky-pr-comment.md) | One sticky PR comment with per-workflow sections | Accepted |
 | [0009](0009-exclude-fork-runs.md) | Exclude fork-origin runs from ingestion | Accepted |
 | [0010](0010-aws-ecs-terraform.md) | Deploy to AWS ECS Fargate with Terraform | Accepted |
+| [0011](0011-reports-lost-to-reruns.md) | Record reports lost to a full re-run as missing | Accepted |
 
 ADRs 0003 and 0004 were accepted when the scaffold implementing them was
-merged in PR #1. The rest were accepted with RFC 0001 rev. 5 on 2026-12-14.
+merged in PR #1. 0001, 0002 and 0005-0010 were accepted with RFC 0001 rev. 5 on
+2026-12-14, and 0011 on 2026-12-16 after an M0 spike.
 The RFC's scope is frozen: from here on, changes found during implementation
 get a new or superseding ADR.
 
