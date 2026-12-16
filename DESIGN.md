@@ -120,8 +120,11 @@ returns; the worker does the slow work.
 All conclusions are accepted (`success`, `failure`, `cancelled`, `timed_out`,
 …). The run's artifacts decide whether there's anything to ingest.
 
-**Local development:** forward webhooks with smee.io. The App settings page lists
-recent deliveries and can **redeliver** any of them.
+**Local development:** forward webhooks with ngrok (`ngrok http 8000`), whose
+free plan includes a fixed domain, so the App's webhook URL doesn't change. Add
+that domain to `DJANGO_ALLOWED_HOSTS`. Don't use smee.io: its client parses and
+re-serializes the JSON, so the body can differ from the bytes GitHub signed. The
+App settings page lists recent deliveries and can **redeliver** any of them.
 
 ### 5.3 Authenticating as the App
 
