@@ -5,19 +5,18 @@
 | **Author** | Tenzin Jamyang |
 | **Status** | **Accepted, rev. 5 (scope frozen 2026-12-14)** |
 | **Created** | 2026-10-20 |
-| **Updated** | 2026-12-16 |
+| **Updated** | 2026-12-17 |
 | **Targets** | Local end-to-end demo ~late Jan 2027 · AWS deploy ~mid-Feb 2027 (see §10) |
 | **Related** | [`DESIGN.md`](../../DESIGN.md): implementation specs (API calls, limits, schema detail, comment format) |
 
 > **Reviewers:** this RFC covers *what* v1 is, its boundaries, behavior,
 > architectural decisions, risks and plan. `DESIGN.md` contains exact schemas,
-> API details and numerical limits. **`DESIGN.md` still describes rev. 4 and
-> is reconciled with this revision during M0 (§10, §16), before any affected
-> module is implemented.** Where the two disagree, this RFC is the source of
-> truth. Decision records live in [`docs/decisions/`](../decisions/README.md);
-> the implemented architecture is in
-> [`docs/architecture/`](../architecture/README.md). M0 spike findings remain
-> unverified until experiments are completed.
+> API details and numerical limits. It was reconciled with this revision on
+> 2026-12-17 (§16). Where the two disagree, this RFC is the source of truth.
+> Decision records live in [`docs/decisions/`](../decisions/README.md); the
+> implemented architecture is in
+> [`docs/architecture/`](../architecture/README.md). M0 spike findings
+> are in §13.
 >
 > **Scope freeze:** rev. 5 is the final scope revision for v1. Corrections
 > found during implementation are recorded as ADRs (and reflected here),
@@ -161,9 +160,9 @@ supported workflow; edits replace the relevant section in place:
 >
 > | Test | Verdict | Evidence |
 > | --- | --- | --- |
-> | `tests/test_auth.py::test_login_expired_token` | ⚠️ Has flaky history | Passed and failed in 2 supported same-revision groups in 30 days; check linked runs. Current failure may still be real. |
-> | `tests/test_cards.py::test_import_variant` | ◻️ No flaky history observed | 7 prior recorded observations in 30 days, no same-revision flip observed. Not proof of stability. |
-> | `tests/test_sync.py::test_backfill` | ❔ Not enough history | 1 of 3 prior observations needed in the 30-day window. |
+> | `tests.test_auth::test_login_expired_token` | ⚠️ Has flaky history | Passed and failed in 2 supported same-revision groups in 30 days; check linked runs. Current failure may still be real. |
+> | `tests.test_cards::test_import_variant` | ◻️ No flaky history observed | 7 prior recorded observations in 30 days, no same-revision flip observed. Not proof of stability. |
+> | `tests.test_sync::test_backfill` | ❔ Not enough history | 1 of 3 prior observations needed in the 30-day window. |
 >
 > **✅ `Lint`** — 12 reported tests passed on its current supported revision.
 
@@ -565,7 +564,7 @@ spike or blocker invalidates an assumption. The original rev. 4/5 dates
 
 | Milestone | Scope | Completion criteria |
 | --- | --- | --- |
-| **M0. Setup & spikes** (in progress) | Register the App; webhook tunnel to the local machine (raw body preserved); capture real payloads; full and failed-jobs rerun spikes and PR commit association (§13); reconcile `DESIGN.md` with rev. 5 (§16) | Findings and sanitized fixtures recorded; `DESIGN.md` matches this RFC |
+| **M0. Setup & spikes** (done 2026-12-17) | Register the App; webhook tunnel to the local machine (raw body preserved); capture real payloads; full and failed-jobs rerun spikes and PR commit association (§13); reconcile `DESIGN.md` with rev. 5 (§16) | Findings and sanitized fixtures recorded; `DESIGN.md` matches this RFC |
 | **M1. Walking skeleton** | Signature verification, delivery dedupe, run recording with `on_commit` enqueue and conditional claim → artifact discovery → safe JUnit ingest → verdict → PR comment, for the playground's supported workflow | A real playground PR gets one correct comment, end to end, locally |
 | **M2. Detection correctness** | Attempt provenance (incl. failed-jobs reruns), comparison groups, flake events, the three verdicts with minimum evidence, comment ordering and stale-head rules, integration tests | Fixture suite covers every verdict and provenance case; **local end-to-end resume-ready demo** with an intentional rerun flake (target: late January) |
 | **M3. Cloud deployment** | Terraform: ECR, ECS web + one worker (stop-before-start), RDS, Redis, ALB/ACM, Secrets Manager, CloudWatch, EventBridge Scheduler task; OIDC deploys; cost estimate, budget alert, teardown docs | **Cloud-deployed resume-ready service**: redeployable from docs, a run traceable in logs (target: mid-February) |
@@ -609,9 +608,10 @@ architecture review.
 ## 11. Open questions / decisions to validate
 
 1. GitHub App final name and exact Marketplace/install permission requirements.
-2. In M0, confirm that `workflow_run.head_sha` is the PR head for
+2. ~~In M0, confirm that `workflow_run.head_sha` is the PR head for
    `pull_request` runs, that rerun attempts test the same merge commit, and
-   how to tell whether the test-producing job ran in a failed-jobs rerun.
+   how to tell whether the test-producing job ran in a failed-jobs rerun.~~
+   **Resolved 2026-12-17** (§13).
 3. Confirm artifact upload action version and JUnit XML behavior with pytest
    (especially skipped/failed test commands).
 4. Before M3, select and price Redis broker topology (managed service versus
@@ -623,8 +623,8 @@ architecture review.
 6. Revisit the 30-day window, `FLAKY_MIN_EVENTS`, `FLAKY_MIN_OBSERVATIONS`
    (3) and verdict wording after testing with real histories. 90-day
    retention is a tentative cap.
-7. Reconcile `DESIGN.md` to the decisions in §16 during M0, before
-   implementation of affected modules.
+7. ~~Reconcile `DESIGN.md` to the decisions in §16 during M0, before
+   implementation of affected modules.~~ **Done 2026-12-17.**
 8. ~~Choose a webhook tunnel for local development and confirm it forwards the
    raw request body unchanged (signature verification depends on it).~~
    **Resolved 2026-12-15:** ngrok (§13).
@@ -645,7 +645,7 @@ architecture review.
 - Does the three-verdict system convey the evidence without implying
   unproven safety or regression causality?
 
-## 13. Spike findings (M0 — in progress)
+## 13. Spike findings (M0 — completed 2026-12-17)
 
 - **Full rerun provenance:** when a workflow is rerun, which artifacts from
   previous attempts appear in artifact listings? Can attempt-suffixed names
@@ -672,7 +672,8 @@ architecture review.
     with a new job ID and `run_attempt` 3, but with its `started_at` and steps
     from attempt 2. A job that started before its attempt was therefore copied,
     not run. See
-    [ADR 0012](../decisions/0012-detect-whether-tests-re-ran.md).
+    [ADR 0012](../decisions/0012-detect-whether-tests-re-ran.md). Not tested: a
+    copied job that has the named upload step.
 - **PR versus push revision identity:** capture `workflow_run.head_sha`,
   the PR's head/base SHAs, repository IDs, `pull_requests` (including on a
   `push` run for a branch with an open PR), and print `$GITHUB_SHA` and
@@ -686,7 +687,9 @@ architecture review.
     with an open PR listed that PR in `pull_requests`, with the same `head_sha`
     as the `pull_request` run. The push made by merging a PR into `main` listed
     none.
-  - **Remaining:** a re-run after the base branch moves. **_TBD_**
+  - **Observed (2026-12-17), re-run after the base branch moved:** a run was
+    re-run after its PR was merged. Both attempts checked out the same merge
+    commit, built on the old base. This supports grouping PR runs by `run_id`.
 - **Webhook validation:** capture sanitized genuine deliveries through the
   local tunnel, verify signature processing and manual redelivery/dedupe
   behavior. Automatic
@@ -702,10 +705,16 @@ architecture review.
   - **Missed deliveries (2026-12-17):** events sent while the tunnel was down
     didn't arrive when it came back. One arrived after a manual redelivery.
   - **Fixtures:** sanitized payloads are in `tests/fixtures/webhooks/`.
-  - **Remaining:** signature verification and dedupe behavior. **_TBD_**
+  - **Moved to M1:** signature verification and dedupe, which M1 implements.
 - **Artifact parser feasibility:** capture a small real pytest JUnit report
   and confirm test names/outcomes and artifact upload action behavior.
-  **_TBD_**
+  - **Observed (2026-12-17):** `actions/upload-artifact@v7` uploaded the report
+    even though the test step failed. The ZIP held one `junit.xml` with all 9
+    tests, 2 of them failed, matching the job log. Its `<failure>` elements
+    contained source code, which is why that text is discarded.
+  - pytest's default report has no `file` attribute, only
+    `classname="tests.test_cart"`. Test names are therefore shown as
+    `tests.test_cart::test_add_item`, not as a file path.
 
 ## 14. Revision history
 

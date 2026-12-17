@@ -1,15 +1,14 @@
 # Flaky Test Tracker — v1 Design
 
 *Working name. Author: Tenzin Jamyang. Implementation spec for
-[RFC 0001](docs/rfcs/0001-flaky-tracker-v1.md) rev. 3.*
+[RFC 0001](docs/rfcs/0001-flaky-tracker-v1.md) rev. 5.*
 
 > The RFC holds the decisions, rules, risks and plan. This document holds the
 > exact limits, API calls, schema and algorithms needed to build it. Where the
 > two disagree, the RFC wins, and this document gets fixed.
 
-A GitHub App that records every CI test result, detects which tests are flaky,
-and comments on pull requests so developers know whether a failure is likely
-theirs.
+A GitHub App that records CI test results, detects which tests are flaky, and
+comments on pull requests with the evidence, so developers can judge a failure.
 
 ---
 
@@ -23,37 +22,37 @@ Detecting them needs **history across runs**, which is what this App keeps.
 ## 2. What v1 does
 
 1. A maintainer installs the App and adds one artifact-upload step to CI (§5.4).
-2. Every completed workflow run's JUnit reports are downloaded and stored.
-3. Tests that pass and fail on **identical code** get flake events (§7).
-4. Each PR gets one comment, with one section per workflow, that classifies
-   every failure:
+2. The report of every supported completed workflow run is downloaded, and its
+   test outcomes are stored.
+3. Tests that pass and fail on **the same revision** get flake events (§7).
+4. Each PR gets one comment, with one section per workflow, that gives every
+   failed test one of three verdicts:
 
 ```markdown
 <!-- flaky-tracker:v1 -->
-### 🧪 `CI` · commit `a1b2c3d` — 4 of 214 tests failed
+### 🧪 `CI` · commit `a1b2c3d` — 3 of 214 tests failed
 
 | Test | Verdict | Evidence |
 | --- | --- | --- |
-| `tests/test_auth.py::test_login_expired_token` | ⚠️ Has flaky history | Flipped on identical code 4× in 30 days ([latest](…)). Can still be a real failure. |
-| `tests/test_api.py::test_rate_limit` | 🔴 Also failing on `main` | Latest `main` result failed ([`9f8e7d6`](…)) |
-| `tests/test_cards.py::test_import_variant` | 🆕 New failure | Passed in the latest `main` run ([`4c1d2e0`](…)) |
-| `tests/test_sync.py::test_backfill` | ❔ Not enough history | No `main` result in the last 30 days |
+| `tests.test_auth::test_login_expired_token` | ⚠️ Has flaky history | Passed and failed on the same revision 2× in 30 days ([latest](…)). Can still be a real failure. |
+| `tests.test_cards::test_import_variant` | ◻️ No flaky history observed | 7 prior observations in 30 days, no flip. Not proof of stability. |
+| `tests.test_sync::test_backfill` | ❔ Not enough history | 1 of 3 prior observations needed in 30 days |
 
-### ✅ `Lint` · commit `a1b2c3d` — all 12 reported tests passed
+### ✅ `Integration` · commit `a1b2c3d` — all 12 reported tests passed
 ```
-
-5. *After the core beta:* new failures on public repos get an AI explanation
-   added to the comment (§8).
 
 ## 3. Scope
 
-**In v1:** GitHub Actions; any runner that emits JUnit XML (pytest, Jest via
-`jest-junit`, Gradle/Maven, Go via `go-junit-report`); flake detection; PR
-comments; deployment on AWS; AI enrichment for public repos after the core beta.
+**In v1:** GitHub Actions; JUnit XML from **pytest**; same-repository `push`,
+`schedule` and `pull_request` runs; one non-matrix test job and one suite per
+workflow; both kinds of re-run; flake detection; PR comments; deployment on AWS.
 
-**Not in v1:** other CI providers; quarantine or auto-retry; **fork-triggered
-runs** (ignored entirely); AI for private repos; the dashboard; notifications
-outside GitHub.
+**Not in v1:** other CI providers and documented setups for other test runners;
+matrix, sharded or multiple test jobs per workflow; other triggers
+(`workflow_dispatch`, `merge_group`, `pull_request_target`, …); comparison with
+the default branch; **fork-triggered runs** (ignored entirely); stored failure
+output; AI explanations; automatic recovery of missed webhooks; a dashboard;
+quarantine or auto-retry; notifications outside GitHub.
 
 ---
 
@@ -64,30 +63,31 @@ GitHub ──webhooks──► web (Django + gunicorn)
                        │ 1. verify signature   2. record delivery + run (1 txn)
                        │ 3. on_commit → enqueue   4. return 202
                        ▼
-                     Redis ──► worker (Celery) ──► GitHub REST API
-                                   │        └────► LLM API (post-beta, public repos)
+                     Redis ──► worker (Celery, concurrency 1) ──► GitHub REST API
                                    ▼
                               PostgreSQL ◄── admin (/admin/)
                                    ▲
-       beat (Celery) ──────────────┘  sweep (5 min) · webhook recovery (10 min)
+   EventBridge Scheduler ──► short-lived sweep task (management command)
 ```
 
-**One image, three processes:** `web` (`gunicorn config.wsgi`), `worker`
-(`celery -A config worker`) and `beat` (`celery -A config beat`).
+**One image, three uses:** `web` (`gunicorn config.wsgi`), `worker`
+(`celery -A config worker --concurrency=1`) and the scheduled sweep command (§9).
+There is no Celery Beat process.
 
 **Why the handler does almost nothing:** GitHub expects a response within ~10 s.
 Downloading artifacts takes longer, so the handler records the event and
 returns; the worker does the slow work.
 
-**Closing the Postgres–Redis gap (a lightweight transactional outbox):**
+**Closing the Postgres–Redis gap**
+([ADR 0005](docs/decisions/0005-recorded-run-recovery.md)):
 
 1. The task is enqueued with `transaction.on_commit`, only after the run row is
    committed.
 2. The **run row is the source of truth.** If enqueueing never happens (a crash,
-   or Redis is down), the run stays `pending`, and the beat sweep re-enqueues it.
+   or Redis is down), the run stays `pending`, and the sweep re-enqueues it.
    Processing is idempotent, so a duplicate message is harmless.
-3. Webhooks that never reached us at all are recovered by the delivery-recovery
-   task (§5.7).
+3. If publishing fails, the error is logged and the webhook still returns 2xx,
+   because the run is already recorded.
 
 ---
 
@@ -109,13 +109,18 @@ returns; the worker does the slow work.
 3. Route by `X-GitHub-Event`:
    - `workflow_run` with `action == "completed"`: continue.
    - `installation`, `installation_repositories`: lifecycle handling (§5.8).
-   - Anything else: 204.
-4. **Fork check:** `workflow_run.head_repository.id != repository.id` means a
-   fork run. Record the delivery, create no run, return 202.
+   - Anything else, including `requested` and `in_progress`: 204.
+4. **Supported runs only.** In these cases, record the delivery, create no run
+   and return 202:
+   - **Forks:** `workflow_run.head_repository.id` differs from `repository.id`,
+     or `head_repository` is missing.
+   - **Triggers:** `workflow_run.event` isn't `push`, `schedule` or
+     `pull_request`.
 5. In one transaction: insert `Delivery(guid=X-GitHub-Delivery)` (a unique
    violation means a duplicate, so return 200) and upsert
    `WorkflowRun(run_id, run_attempt)` with `status=pending`.
-6. `transaction.on_commit(lambda: process_run.delay(run.pk))`, then return 202.
+6. Enqueue `process_run` with `transaction.on_commit`, then return 202, even if
+   publishing fails (§4).
 
 All conclusions are accepted (`success`, `failure`, `cancelled`, `timed_out`,
 …). The run's artifacts decide whether there's anything to ingest.
@@ -126,11 +131,16 @@ that domain to `DJANGO_ALLOWED_HOSTS`. Don't use smee.io: its client parses and
 re-serializes the JSON, so the body can differ from the bytes GitHub signed. The
 App settings page lists recent deliveries and can **redeliver** any of them.
 
+**Payload facts confirmed in M0** (RFC §13): a re-run keeps the `run_id`,
+increases `run_attempt` and sends no `requested` event. A `push` run's
+`pull_requests` can list an open PR. The payload doesn't say which jobs ran or
+which merge commit a `pull_request` run tested.
+
 ### 5.3 Authenticating as the App
 
 1. **App JWT:** RS256, `iat` = now − 60 s, `exp` ≤ now + 10 min, `iss` = client
    ID, signed with the private key. Used only for `/app/...` endpoints
-   (installation tokens, webhook deliveries).
+   (installation tokens).
 2. **Installation token:**
    `POST /app/installations/{installation_id}/access_tokens` → token valid about
    1 h. Cache it in Redis per installation until 5 min before expiry. Delete the
@@ -138,77 +148,107 @@ App settings page lists recent deliveries and can **redeliver** any of them.
 
 ### 5.4 Test reports
 
-**Naming convention:** `test-results-<suite>-<attempt>`, where `<attempt>` is
-`${{ github.run_attempt }}` and `<suite>` names the job plus every matrix value.
+**Naming convention:** `test-results-<suite>-<attempt>`, where `<suite>` is a
+stable name such as `unit` and `<attempt>` is `${{ github.run_attempt }}`.
 
 ```yaml
 - run: pytest --junitxml=reports/junit.xml
-- uses: actions/upload-artifact@v7
+# Keep this step's name: it marks the job that runs the tests.
+- name: Upload test results for Flaky Test Tracker
+  uses: actions/upload-artifact@v7
   if: always()
   with:
-    name: test-results-unit-${{ matrix.os }}-py${{ matrix.python }}-${{ github.run_attempt }}
-    path: reports/
+    name: test-results-unit-${{ github.run_attempt }}
+    path: reports/junit.xml
+    if-no-files-found: error
 ```
 
-**Name parsing:**
+**Name parsing:** strip the `test-results-` prefix; the last `-`-separated
+segment must be all digits (the attempt); the rest must be non-empty (the suite).
+The attempt is never guessed from upload time or list order
+([ADR 0002](docs/decisions/0002-junit-artifact-results.md)).
 
 | Artifact name | Suite | Attempt | Accepted? |
 | --- | --- | --- | --- |
-| `test-results-unit-3` | `unit` | 3 | if this run attempt is 3 |
-| `test-results-unit-ubuntu-py3.13-1` | `unit-ubuntu-py3.13` | 1 | if this run attempt is 1 |
-| `test-results-2` | `default` | 2 | if this run attempt is 2 |
-| `test-results-unit` (no numeric suffix) | `unit` | unknown | only when this run attempt is 1 |
+| `test-results-unit-3` | `unit` | 3 | only if this run attempt is 3 |
+| `test-results-2` | none | 2 | no: the suite is missing |
+| `test-results-unit` | `unit` | none | no: the attempt is missing, even on attempt 1 |
 | `coverage-report` | n/a | n/a | ignored |
-
-The rule: strip the `test-results` prefix; if the last `-`-separated segment is
-all digits, it's the attempt; the rest (or `default`) is the suite.
 
 **Discovery:** `GET /repos/{o}/{r}/actions/runs/{run_id}/artifacts?per_page=100`,
 following `Link` headers through every page. Filter by prefix in Python (the
-`name` query parameter is exact-match). Skip `expired` artifacts and those
-already in the `Artifact` table with `status=complete`.
+`name` query parameter is exact-match). Earlier attempts' artifacts can still be
+listed after "Re-run failed jobs", so always compare the suffix with this
+attempt. Skip artifacts already in the `Artifact` table with `status=complete`.
+
+| Artifacts with this attempt's suffix | Result |
+| --- | --- |
+| Exactly one | Ingest it |
+| More than one | Unsupported: v1 allows one suite per workflow |
+| None, or it has expired | Check whether the tests ran (below) |
+
+**No report for this attempt**
+([ADR 0012](docs/decisions/0012-detect-whether-tests-re-ran.md)): list the
+attempt's jobs with
+`GET /repos/{o}/{r}/actions/runs/{run_id}/attempts/{attempt}/jobs` (all pages)
+and find those with a step named `Upload test results for Flaky Test Tracker`.
+
+| Jobs with the step | Result | Observations | PR comment |
+| --- | --- | --- | --- |
+| One, `started_at` before the attempt's `run_started_at` | Tests not re-run | none | unchanged |
+| One, started at or after it | Report missing | none | says so |
+| None, or more than one | Unsupported setup | none | see §15 |
+
+Don't use the job's `run_attempt`: GitHub gives a copied job the new attempt's
+number. A report that a full re-run deleted before it was downloaded is also
+"report missing", and is never replaced by another attempt's report
+([ADR 0011](docs/decisions/0011-reports-lost-to-reruns.md)).
 
 **Limits (per run unless noted):**
 
 | Limit | Value | On breach |
 | --- | --- | --- |
-| Artifacts considered | 20 | extra ones rejected (`too_many_artifacts`) |
-| Compressed size per artifact | 50 MB (checked from `size_in_bytes` and while streaming) | artifact rejected |
-| Total downloaded | 100 MB | remaining artifacts rejected |
-| XML files per run | 500; non-`.xml` entries ignored | extra files skipped |
+| Compressed artifact size | 50 MB (checked from `size_in_bytes` and while downloading) | artifact rejected |
+| XML files | 500; non-`.xml` entries ignored | extra files skipped, `partial` |
 | Decompressed size per XML file | 25 MB | file rejected |
 | Total decompressed | 200 MB | remaining files rejected |
-| Test cases | 50,000 | parsing stops; artifact `partial` |
+| Test cases | 50,000 | parsing stops, `partial` |
 | Element nesting depth | 64 | file rejected |
 | Name / classname / file length | 1,024 chars | truncated for display; identity uses a hash of the full value |
-| Failure text stored | 4 KB after redaction | truncated |
 | Processing time | Celery soft limit 240 s, hard limit 300 s | run `partial` or retried |
 
 **Download and unzip:** the artifact endpoint returns a **302 redirect** to a
-short-lived URL; httpx needs `follow_redirects=True`. Stream to a
+short-lived URL; httpx needs `follow_redirects=True`. Copy it to a
 `tempfile.SpooledTemporaryFile` while counting bytes. Read each zip entry through
 `ZipFile.open()` in chunks, counting decompressed bytes. Never trust the size
-the zip header claims.
+the zip header claims, and never extract entries to disk.
 
-**Parsing:** `defusedxml.ElementTree.iterparse` with `start`/`end` events;
-track depth; on each `</testcase>`, extract and then `elem.clear()` to keep
-memory flat. Outcome: a `<failure>` or `<error>` child → failed; `<skipped>` →
-skipped; otherwise passed. Handle both `<testsuites>` and bare `<testsuite>`
-roots and nested suites. Fixtures are in `tests/fixtures/junit/`.
+**Parsing:** use `defusedxml`. Outcome: a `<failure>` or `<error>` child →
+failed; `<skipped>` → skipped; otherwise passed. Handle both `<testsuites>` and
+bare `<testsuite>` roots and nested suites. Parsing incrementally to save memory
+is optional; the limits aren't. Fixtures are in `tests/fixtures/junit/`.
+
+**Failure text is discarded.** `<failure>`, `<error>` and `<system-out>` content
+is never stored or logged. Real pytest reports include source code there.
+
+**Test key:** `file::classname::name`. pytest's default report has no `file`
+attribute, so that part is empty and the test is displayed as
+`tests.test_auth::test_login`.
 
 **Aggregation:** the same test key appearing several times in one attempt
 (runner-level retries) is stored as **counts** (`passed_count`, `failed_count`,
 `skipped_count`) on one `TestResult`. A test with both passes and failures in one
 attempt is itself a flake signal (§7).
 
-**Atomicity:** each artifact's `TestResult` rows **and** its `status=complete`
+**Atomicity:** the artifact's `TestResult` rows **and** its `status=complete`
 are written in one transaction, so a crash can't leave half an artifact
 ingested.
 
 ### 5.5 PR comments
 
 - Only for runs with `event == "pull_request"` from the same repository, linked
-  through `workflow_run.pull_requests[]`.
+  through `workflow_run.pull_requests[]`. `push` and `schedule` runs never write,
+  even when their payload lists an open PR.
 - **Current head check:** `GET /repos/{o}/{r}/pulls/{n}`. If `head.sha` differs
   from the run's `head_sha`, store the results but don't touch the comment.
 - **Section ordering:** each section (per workflow) records `head_sha`,
@@ -216,7 +256,8 @@ ingested.
   run is for the current head **and** (the section shows an older head, **or**
   the incoming `(run_started_at, run_attempt)` is newer).
 - **Concurrency:** hold a Postgres advisory lock on `(repo, pr)` while reading
-  sections, rendering and PATCHing, so two workers can't overwrite each other.
+  sections, rendering and PATCHing, so overlapping tasks can't overwrite each
+  other. Bound both the lock wait and the API call.
 - **Create vs update:**
   1. If `PrComment.comment_id` is stored → `PATCH /repos/{o}/{r}/issues/comments/{id}`.
      On 404 (deleted), forget it and continue.
@@ -226,9 +267,10 @@ ingested.
   3. Otherwise `POST /repos/{o}/{r}/issues/{n}/comments` and store the ID in
      the same transaction that records the section.
 - **States per section:** failures table; "✅ all N reported tests passed";
-  "⚠️ no test report found (setup link)"; "⚠️ report partially processed:
-  <reason>".
-- **Escaping:** report text and model output go inside code spans or blocks
+  "⚠️ test report missing (setup link)"; "⚠️ report rejected: <reason>";
+  "⚠️ report partially processed: <reason>". An attempt whose tests weren't
+  re-run leaves the section as it is.
+- **Escaping:** test names and other report text go inside code spans or blocks
   with backticks escaped; `@` becomes `@​` so nobody gets pinged; no raw
   HTML or auto-linked URLs from report content.
 
@@ -240,50 +282,35 @@ ingested.
   `x-ratelimit-reset`.
 - **Secondary limit:** 403/429 with `retry-after` → wait that long; with no
   header → wait ≥ 60 s, doubling on each retry.
-- **Shared backoff:** store "backoff until" per installation in Redis; every
-  task checks it before calling, so concurrent tasks don't pile on.
 - **Permission errors:** 401, or 403 with no rate-limit signal → no retry; mark
-  the run `failed` with `last_error`, visible in the admin.
+  the run `failed` with a diagnostic code, visible in the admin.
 - **Transient errors:** network errors and 5xx → Celery retry with exponential
   backoff and jitter, at most 5 times.
+- **Not in v1:** a rate-limit backoff shared between workers. There is one worker.
 
-### 5.7 Webhook delivery recovery
+### 5.7 Missed webhook deliveries
 
-GitHub **doesn't automatically retry** failed deliveries, and only allows
-redelivering deliveries from the **past 3 days**.
-
-Every 10 minutes (beat → `recover_failed_deliveries`):
-
-1. Using the **App JWT**, page through `GET /app/hook/deliveries?per_page=100`
-   (cursor pagination), from newest to oldest, until reaching the stored
-   high-water mark or deliveries older than 3 days.
-2. Group by `guid`. A GUID needs recovery if none of its attempts succeeded
-   (2xx/3xx), **and** it isn't in our `Delivery` table, **and** we've
-   redelivered it fewer than 3 times.
-3. `POST /app/hook/deliveries/{id}/attempts` for each; record the attempt in
-   `DeliveryRedelivery`.
-4. Advance the high-water mark (newest delivery ID seen) in
-   `DeliveryRecoveryState`.
-5. Alert (CloudWatch metric + log) when any GUID exhausts its 3 attempts or the
-   oldest unrecovered failure is more than 2 days old.
-
-A redelivery arrives with the same GUID, so §5.2 step 5 dedupes it if the
-original was in fact recorded.
+GitHub **doesn't automatically retry** failed deliveries. v1 doesn't recover
+them either ([ADR 0006](docs/decisions/0006-missed-webhook-deliveries.md)): an
+operator can redeliver them by hand from the App's settings for the **past 3
+days**. A redelivery keeps its GUID, so §5.2 step 5 dedupes it if the original
+was recorded. The README's setup docs state this limit.
 
 ### 5.8 Installation lifecycle
 
 | Event | Action |
 | --- | --- |
-| `installation.created` | create the installation; sync its repositories |
+| `installation.created` | create the installation and the repositories listed in the payload |
 | `installation.deleted` | delete the installation (cascades to all data); drop its cached token |
 | `installation.suspend` / `unsuspend` | set or clear `suspended_at`; drop its cached token |
-| `installation.new_permissions_accepted` | sync repositories |
-| `installation_repositories.added` / `removed` | **sync repositories** (don't trust the diff; it can be empty when the selection mode changes) |
+| `installation_repositories.added` | create or reactivate the listed repositories |
+| `installation_repositories.removed` | delete the listed repositories and their data |
 
-**Sync:** page through `GET /installation/repositories` with the installation
-token. Upsert the repos returned; repos no longer returned are marked inactive
-and their data deleted. A `process_run` for an inactive repo or a suspended
-installation exits at the claim step without writing anything.
+**Fail closed.** The lists can be incomplete when the repository selection
+changes, and v1 doesn't resync everything. If our records and an event disagree,
+check access with GitHub before processing; if that fails, don't process. A
+`process_run` for an inactive repo or a suspended installation stops at the claim
+without writing results.
 
 ---
 
@@ -291,6 +318,9 @@ installation exits at the claim step without writing anything.
 
 Django models; migrations are generated from them. Every model is registered in
 the admin. `→` means a foreign key (`on_delete=CASCADE` unless noted).
+
+**Draft:** models, constraints and indexes are settled in M1, before the first
+migration. This list only reflects what rev. 5 needs.
 
 ```
 Installation
@@ -303,23 +333,16 @@ Repository
 Delivery
   guid (PK), event, action, installation_id (null), received_at
 
-DeliveryRecoveryState            -- single row
-  high_water_delivery_id, updated_at
-
-DeliveryRedelivery
-  guid, delivery_id, attempted_at, attempt_number
-  UNIQUE (guid, attempt_number)
-
 WorkflowRun
   id (PK), repo →, run_id, run_attempt, workflow_id, workflow_path,
   event, head_sha, head_branch, pr_number (null), run_started_at, conclusion,
-  status (pending|processing|processed|partial|no_reports|failed),
-  claim_token (null), claimed_at (null), attempts, last_error, created_at
+  status (pending|processing|processed|partial|unsupported|rejected|failed),
+  claimed_at (null), attempts, diagnostic_code (null), created_at
   UNIQUE (run_id, run_attempt)
   INDEX (status, created_at)                     -- sweep
 
 Artifact
-  id (GitHub artifact id, PK), run →, name, suite, attempt (null),
+  id (GitHub artifact id, PK), run →, name, suite, attempt,
   size_bytes, status (complete|rejected|partial), reject_reason, processed_at
 
 Test
@@ -330,11 +353,10 @@ Test
 TestResult
   id (PK), test →, run →, artifact →, outcome (passed|failed|skipped),
   passed_count, failed_count, skipped_count, duration_ms,
-  failure_text (≤ 4 KB, redacted), occurred_at (= run.run_started_at),
-  is_default_branch, group_key
+  occurred_at (= run.run_started_at), group_key
   UNIQUE (test, run)
-  INDEX (test, is_default_branch, occurred_at DESC)   -- latest main result
-  INDEX (test, group_key)                             -- flake detection
+  INDEX (test, occurred_at DESC)                  -- prior observations
+  INDEX (test, group_key)                         -- flake detection
 
 FlakeEvent
   id (PK), test →, group_key, occurred_at
@@ -349,19 +371,18 @@ PrCommentSection
   id (PK), comment →, workflow_id, head_sha, run →, run_started_at,
   run_attempt, body_markdown
   UNIQUE (comment, workflow_id)
-
-AiExplanation                     -- post-beta
-  id (PK), repo →, signature, prompt_version, model, text,
-  input_tokens, output_tokens, created_at, expires_at
-  UNIQUE (repo, signature, prompt_version, model)
 ```
 
 **Outcome rule:** `outcome = failed` if `failed_count > 0`, else `passed` if
 `passed_count > 0`, else `skipped`.
 
-**Retention:** a nightly beat task deletes `TestResult` rows with `occurred_at`
-older than 90 days, plus expired `AiExplanation` rows. Every statistic shown to
-users states its window and sample count.
+**Run outcome:** `diagnostic_code` is a short fixed code that explains the
+status, never report content. "Tests not re-run" and "report missing" (§5.4) must
+be distinguishable; how they map to `status` is settled with the M1 schema.
+
+**Retention:** the sweep command (§9) deletes `TestResult` rows with
+`occurred_at` older than 90 days in bounded batches, and flake events with them.
+Every statistic shown to users states its window and sample count.
 
 ---
 
@@ -369,10 +390,13 @@ users states its window and sample count.
 
 **Group key** (computed at ingest and stored on `TestResult`):
 
-| `event` | `group_key` |
-| --- | --- |
-| `push`, `schedule` | `sha:<workflow_id>:<head_sha>` |
-| everything else (`pull_request`, `pull_request_target`, `merge_group`, `workflow_dispatch`, …) | `run:<run_id>` |
+| `event` | `group_key` | Compares |
+| --- | --- | --- |
+| `push`, `schedule` | `sha:<workflow_id>:<head_sha>` | runs and attempts of the same commit |
+| `pull_request` | `run:<run_id>` | attempts of one run, which test the same merge commit |
+
+Other events never create a run (§5.2). The suite and workflow are part of the
+test's identity (`Test`), so results from different suites are never compared.
 
 **Recording flake events:** after an artifact is stored, under
 `pg_advisory_xact_lock(hash(repo_id))`, for each test touched:
@@ -389,78 +413,63 @@ The lock matters: without it, two workers storing the passing and the failing
 result for the same group at the same moment could each see only their own row,
 and both would miss the flake.
 
-**Verdicts** (failed tests in a PR run on the current head), in order:
+**Prior observation:** an earlier accepted attempt, inside the window, in which
+this test ran and wasn't skipped. The current attempt doesn't count; earlier
+attempts of the same run count separately.
 
-1. **Has flaky history:** `count(FlakeEvent where occurred_at ≥ now − FLAKY_WINDOW_DAYS) ≥ FLAKY_MIN_EVENTS`.
-2. **Not enough history:** no `TestResult` with `is_default_branch` and
-   `outcome != skipped` within the window.
-3. **Also failing on main:** the latest such result is `failed`.
-4. **New failure:** the latest such result is `passed`.
+**Verdicts** (failed tests in a PR run on the current head), in order
+([ADR 0007](docs/decisions/0007-flake-detection-and-verdicts.md)):
 
-**Known limitations (README):** renamed tests start with no history;
-parametrized tests are tracked per parameter set; PR-only suites always show "not
-enough history"; workflows that check out a different ref than the triggering
-commit aren't supported.
+1. **Has flaky history:** at least `FLAKY_MIN_EVENTS` (1) flake events in the
+   last `FLAKY_WINDOW_DAYS` (30) days.
+2. **Not enough history:** fewer than `FLAKY_MIN_OBSERVATIONS` (3) prior
+   observations.
+3. **No flaky history observed:** at least 3 prior observations and no flake
+   event. It doesn't mean the test is stable, or that the PR broke it.
 
----
-
-## 8. AI explanations (after the core beta)
-
-- **When:** only 🆕 new failures, only public repositories. Runs as a separate
-  task (`explain_failures`) **after** the comment is posted. It edits the
-  comment only if the PR head hasn't changed.
-- **Input:** test key and redacted failure text (first 30 + last 30 lines,
-  ≤ 6,000 chars), plus the PR's changed file names
-  (`GET /repos/{o}/{r}/pulls/{n}/files`).
-- **Output:** ≤ 3 sentences (likely cause, where to look, or "unsure"). It's
-  rendered as untrusted text (§5.5) under *AI-generated, may be wrong*.
-- **Limits:** 3 per run, 50 per installation per day, 20 s timeout. Failures
-  are silent; the comment is already posted.
-- **Cache:** per repository. `signature` = sha256 of (test key + normalized
-  first error line, with numbers, hex and addresses stripped). The key includes
-  `prompt_version` and `model`; entries expire after 30 days and cascade-delete
-  with the repo.
-- **Evaluation:** 10–15 real failures with known causes from the playground;
-  re-run them whenever the prompt changes.
+**Known limitations (README):** a flake is only seen when the same revision is
+tested more than once; renamed tests start with no history; parametrized tests
+are tracked per parameter set; tests that only run on PRs gain history slowly;
+an environment change can look like a flake; workflows that check out a different
+ref than the triggering commit aren't supported.
 
 ---
 
-## 9. Background jobs (Celery)
+## 8. AI explanations
 
-| Task | Trigger | Does |
+Not in v1 (RFC §16, F1). The section number is kept so references stay valid.
+
+---
+
+## 9. Background jobs
+
+| Job | Trigger | Does |
 | --- | --- | --- |
-| `process_run(run_pk)` | webhook (`on_commit`), sweep | claim → discover → ingest → detect → comment → finish |
-| `sweep_runs()` | beat, every 5 min | re-enqueue runs `pending` > 5 min or `processing` with `claimed_at` > 10 min ago |
-| `recover_failed_deliveries()` | beat, every 10 min | §5.7 |
-| `sync_installation(installation_id)` | lifecycle events | §5.8 |
-| `explain_failures(run_pk)` | after `process_run` (post-beta) | §8 |
-| `prune_old_data()` | beat, nightly | §6 retention |
+| `process_run(run_pk)` (Celery task) | webhook (`on_commit`), sweep | claim → discover → ingest → detect → comment → finish |
+| Sweep (management command) | EventBridge Scheduler in production; by hand locally | re-enqueue stale runs, prune old data (§6), exit |
 
-**Claim (committed before any network call):**
+**Claim and final write**
+([ADR 0005](docs/decisions/0005-recorded-run-recovery.md)):
 
-```python
-token = uuid4()
-claimed = (
-    WorkflowRun.objects.filter(
-        pk=run_pk,
-        repo__active=True,
-        repo__installation__suspended_at__isnull=True,
-    )
-    .filter(Q(status="pending") | Q(status="processing", claimed_at__lt=now() - LEASE))
-    .update(status="processing", claim_token=token, claimed_at=now(), attempts=F("attempts") + 1)
-)
-if not claimed:
-    return  # someone else has it, it's done, or the repo is gone
-```
+- The claim is one conditional update. It matches only a `pending` run, or a
+  `processing` run whose claim is stale, in an active repository whose
+  installation isn't suspended. It sets `processing` and `claimed_at`, and
+  commits before any network call. If it matches nothing, the task does nothing.
+- The final write matches only if the run is still `processing` with the **same
+  `claimed_at`** this task set. If it matches nothing, a newer execution owns the
+  run and the result is discarded.
+- `claimed_at` identifies the claim. Separate claim tokens and heartbeats are
+  deferred until there is more than one worker.
 
-Every later write filters on `claim_token=token`. If it updates 0 rows, the
-worker has lost its claim and stops.
+**Sweep rules:** re-enqueue runs `pending` for more than 5 min, and `processing`
+runs whose `claimed_at` is more than 10 min old.
 
-**Timing (all must hold):** soft time limit 240 s < hard time limit 300 s <
-lease 10 min < Redis `visibility_timeout` 1 h. A task is killed long before its
-lease expires, and the broker never redelivers a message while its task can
-still be running. Settings to add in M2: `CELERY_TASK_SOFT_TIME_LIMIT`,
-`CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 3600}`.
+**Timing (all must hold):** soft time limit 240 s < hard time limit 300 s < stale
+claim 10 min < Redis `visibility_timeout` 1 h. A task is killed well before its
+claim counts as stale. These values are checked with crash tests (RFC §11).
+Settings to add in M1: `CELERY_TASK_SOFT_TIME_LIMIT`,
+`CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 3600}`. Time limits
+aren't enforced with `--pool=solo`, so crash tests run in a Linux container.
 
 **Already configured:** `CELERY_TASK_ACKS_LATE`,
 `CELERY_WORKER_PREFETCH_MULTIPLIER = 1`, `CELERY_TASK_TIME_LIMIT = 300`.
@@ -477,15 +486,12 @@ with GitHub mocked by `respx`; one smoke test covers the Celery wiring.
 
 - Signed webhooks only; 5 MB body cap; constant-time comparison.
 - Least-privilege permissions (§5.1); no repository contents.
-- All report content is untrusted: streaming, limits (§5.4), `defusedxml`,
+- All report content is untrusted: size and count limits (§5.4), `defusedxml`,
   depth cap, field caps, deadlines.
 - **What's stored** (stated in the README): test identifiers, outcomes,
-  durations, and the first 4 KB of failure output. That output can include
-  source snippets or anything a test printed. Token-like strings (`ghp_…`,
-  `github_pat_…`, `AKIA…`, `Bearer …`, `-----BEGIN … KEY-----`, long hex or
-  base64) are redacted **before** storage, logging, rendering and model calls.
-  This is best-effort.
-- AI only on public repositories; model output is escaped like report text.
+  durations, and which run and commit they came from. Failure messages, stack
+  traces and raw reports are never stored or logged. Test names can contain
+  unexpected text, so they are limited and escaped.
 - Uninstalling or removing a repo deletes its data (cascade).
 - Secrets: AWS Secrets Manager in production, `.env` locally; OIDC for CI
   deploys.
@@ -499,25 +505,28 @@ Infrastructure is defined in **Terraform** (`infra/`), deployed in M3.
 | Piece | AWS service |
 | --- | --- |
 | Images | ECR |
-| `web`, `worker`, `beat` | ECS Fargate: three services, one image |
+| `web`, `worker` | ECS Fargate: two services, one image. `worker` runs one task and deploys stop-before-start (minimum healthy 0%, maximum 100%) |
+| Recovery sweep | EventBridge Scheduler → short-lived ECS task, same image |
 | HTTPS for webhooks | ALB + ACM certificate |
 | Database | RDS PostgreSQL (smallest; may share Cardfolio's instance) |
 | Broker | ElastiCache Redis or a Redis container (open question) |
 | Secrets | Secrets Manager → task environment variables |
 | Logs, metrics, alarms | CloudWatch |
-| Errors | Sentry |
 
 - **CI/CD:** every PR runs lint, types, tests and a Docker build. A merge to
   `main` pushes the image to ECR, runs `migrate` as a one-off ECS task, then
   updates the services. AWS access uses OIDC.
 - **Logs:** JSON lines carrying `delivery_guid`, `run_id`, `run_attempt` and
   the task ID.
-- **Alarms:** runs stuck `pending` > 15 min; task failure rate; webhook recovery
-  exhausted or lagging; 5xx on `/webhooks/github`.
-- **Metrics:** processing time (receipt → comment) and GitHub delivery delay
-  (`run.updated_at` → receipt), reported separately.
-- **Cost:** smallest sizes, one task per service, retention, `terraform
-  destroy` when idle.
+- **Alarms:** runs stuck `pending` > 15 min; task failure rate; 5xx on
+  `/webhooks/github`.
+- **Metrics** (RFC §9): webhook acknowledgement latency; webhook-to-comment
+  latency; GitHub delivery delay (`run.updated_at` → receipt), reported
+  separately; age of the oldest pending run; processed and failed runs; sweep
+  re-enqueues; duplicate deliveries suppressed.
+- **Not in v1:** Sentry, tracing, autoscaling, multi-AZ.
+- **Cost:** smallest sizes, one task per service, no NAT gateway, an AWS Budget
+  alert, and `terraform destroy` when idle. Estimate before provisioning.
 
 ---
 
@@ -525,12 +534,15 @@ Infrastructure is defined in **Terraform** (`infra/`), deployed in M3.
 
 - **Unit:** signature verification; artifact-name parsing table (§5.4); JUnit
   parser with every fixture plus oversized and deeply nested files; group-key
-  table; verdict table; comment rendering and escaping; redaction.
+  table; verdict table; comment rendering and escaping; failure text is never
+  stored.
 - **Integration:** tasks against a real Postgres test database, GitHub mocked
   with `respx`, including pagination and rate-limit responses.
-- **Acceptance (M5):** deterministic flips; partial re-runs; reordered and
-  duplicate deliveries; worker crash mid-run; failed delivery → recovery; two
-  runs racing to update one comment; oversized artifact rejected.
+- **Acceptance (M2–M4):** the scenarios in RFC §10, including full and
+  failed-jobs re-runs, tests not re-run, duplicate and reordered deliveries,
+  worker crash mid-run, a stale execution finishing late, and two runs racing to
+  update one comment.
+- **Failure injection (M4):** results are published in `docs/reliability.md`.
 - **End to end:** the `flaky-playground` repo with randomly failing tests,
   real PRs and real comments.
 
@@ -538,14 +550,16 @@ Infrastructure is defined in **Terraform** (`infra/`), deployed in M3.
 
 ## 13. Roadmap
 
-Milestones, estimates and dates are in RFC 0001 §10. In short:
+Milestones and dates are in RFC 0001 §10. In short:
 
-M0 setup & spikes → M1 webhook intake → M2 ingestion worker → M3 first deploy
-→ M4 detection & comments → M5 hardening, **core beta** → M6 AI enrichment &
-launch.
+M0 setup & spikes → M1 walking skeleton → M2 detection correctness → M3 cloud
+deployment → M4 reliability → M5 operational readiness → M6 portfolio release.
 
 ## 14. Stretch goals (after v1)
 
+- Comparison with the default branch
+- Matrix and multi-job workflows
+- Preserving reports that a re-run would delete (ADR 0011)
 - Fork PRs with an isolated, untrusted history
 - GitHub Check Run alongside the comment
 - Read-only dashboard (Django templates; public repos first)
@@ -555,4 +569,8 @@ launch.
 
 ## 15. Open decisions
 
-See RFC 0001 §11.
+See RFC 0001 §11, and:
+
+- **Unsupported setup (§5.4):** what should the comment show when no job has the
+  named step? A workflow that has nothing to do with tests, such as a deploy,
+  looks the same as a renamed step. Decide in M1.
