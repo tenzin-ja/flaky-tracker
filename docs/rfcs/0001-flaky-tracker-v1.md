@@ -135,7 +135,9 @@ feedback-driven changes would be meaningful outcomes.
    command writes to `reports/junit.xml`):
 
    ```yaml
-   - uses: actions/upload-artifact@v7
+   # Keep this step's name: it marks the job that runs the tests.
+   - name: Upload test results for Flaky Test Tracker
+     uses: actions/upload-artifact@v7
      if: always()
      with:
        # One non-matrix test-producing job per supported workflow.
@@ -664,7 +666,13 @@ architecture review.
   - **Observed (2026-12-16), test job failed and was re-run:** the earlier
     attempt's artifact was kept, so `test-results-unit-2` and
     `test-results-unit-3` were listed together. The job's `run_attempt` was 3.
-  - **Remaining:** both cases with a second job in the workflow. **_TBD_**
+  - **Observed (2026-12-17, `lint` and `test` jobs), only `lint` re-run:** no new
+    artifact appeared, and the earlier attempts' artifacts were kept. The
+    payload didn't say which jobs ran. The attempt still listed the `test` job,
+    with a new job ID and `run_attempt` 3, but with its `started_at` and steps
+    from attempt 2. A job that started before its attempt was therefore copied,
+    not run. See
+    [ADR 0012](../decisions/0012-detect-whether-tests-re-ran.md).
 - **PR versus push revision identity:** capture `workflow_run.head_sha`,
   the PR's head/base SHAs, repository IDs, `pull_requests` (including on a
   `push` run for a branch with an open PR), and print `$GITHUB_SHA` and
@@ -674,8 +682,11 @@ architecture review.
     attempts tested the same merge commit, which isn't in the payload. GitHub
     documents that re-runs use the original event's `GITHUB_SHA`. Two tests
     passed in some attempts and failed in others.
-  - **Remaining:** a re-run after the base branch moves, and the `push` run
-    cases. **_TBD_**
+  - **Observed (2026-12-16 and 2026-12-17), `push` runs:** pushes to a branch
+    with an open PR listed that PR in `pull_requests`, with the same `head_sha`
+    as the `pull_request` run. The push made by merging a PR into `main` listed
+    none.
+  - **Remaining:** a re-run after the base branch moves. **_TBD_**
 - **Webhook validation:** capture sanitized genuine deliveries through the
   local tunnel, verify signature processing and manual redelivery/dedupe
   behavior. Automatic
@@ -688,8 +699,10 @@ architecture review.
     arrived with body sizes matching `Content-Length`. One run sends separate
     `requested`, `in_progress` and `completed` deliveries, each with its own
     GUID. A manual redelivery keeps the original GUID.
-  - **Remaining:** signature verification, dedupe behavior and sanitized
-    fixtures. **_TBD_**
+  - **Missed deliveries (2026-12-17):** events sent while the tunnel was down
+    didn't arrive when it came back. One arrived after a manual redelivery.
+  - **Fixtures:** sanitized payloads are in `tests/fixtures/webhooks/`.
+  - **Remaining:** signature verification and dedupe behavior. **_TBD_**
 - **Artifact parser feasibility:** capture a small real pytest JUnit report
   and confirm test names/outcomes and artifact upload action behavior.
   **_TBD_**
