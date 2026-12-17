@@ -1,29 +1,36 @@
 # Flaky Test Tracker
 
-A GitHub App that records CI test results, detects flaky tests and comments on
-pull requests so developers know whether a failure is their fault.
+A GitHub App that records CI test results, detects flaky tests and comments the
+evidence on pull requests, so developers can judge whether a failure is theirs.
 
-> **Status:** in development. v1 is planned for December 2026. See
-> [DESIGN.md](DESIGN.md) for the full design and roadmap.
+> **Status:** in development; nothing user-facing works yet. A local end-to-end
+> demo is planned for late January 2027 and an AWS deployment for mid-February.
+> See [RFC 0001](docs/rfcs/0001-flaky-tracker-v1.md) for the scope and plan, and
+> [DESIGN.md](DESIGN.md) for the detailed design.
 
-## How it works
+## How it will work
 
-1. You install the App on a repository and have CI upload a JUnit XML report
-   as an artifact named `test-results`.
+1. You install the App on a repository and have CI upload pytest's JUnit XML
+   report as an artifact named `test-results-<suite>-<attempt>`, for example
+   `test-results-unit-1`.
 2. When a workflow run finishes, the App downloads the report and stores each
-   test's result.
-3. A test that both passes and fails on the **same commit** is marked flaky.
-4. On pull requests, the App keeps one comment up to date that labels each
-   failure as **known flaky**, **also failing on main** or a **new failure**,
-   with a short AI-generated explanation for new failures.
+   test's outcome. Failure messages and stack traces are never stored.
+3. A test that both passes and fails on the **same revision** is recorded as a
+   flake.
+4. On pull requests, the App keeps one comment up to date that gives each failed
+   test a verdict with its evidence: **has flaky history**, **not enough
+   history** or **no flaky history observed**.
+
+**Not in v1:** matrix or multiple test jobs per workflow, runs from forks, and
+automatic recovery of webhooks missed while the App is down.
 
 ## Tech stack
 
 - **App:** Python 3.13 · Django · Celery · Redis · PostgreSQL
 - **GitHub integration:** GitHub App webhooks and REST API (httpx, PyJWT)
 - **Tooling:** uv · Ruff · mypy · pytest
-- **Delivery:** Docker · GitHub Actions · Terraform · AWS (ECS Fargate, RDS,
-  ElastiCache, ECR, Secrets Manager, CloudWatch) · Sentry
+- **Delivery (planned):** Docker · GitHub Actions · Terraform · AWS (ECS Fargate,
+  EventBridge Scheduler, RDS, Redis, ECR, Secrets Manager, CloudWatch)
 
 ## Local development
 
@@ -62,7 +69,7 @@ config/          Django project: settings, URLs, Celery app, WSGI
 core/            Shared pieces (health check)
 tests/           pytest suite
   fixtures/      Sample JUnit XML reports and GitHub webhook payloads
-docs/rfcs/       Design decisions (RFCs)
+docs/            RFC, decision records and the implemented architecture
 ```
 
 Feature apps (webhooks, ingestion, detection, comments) are added milestone by

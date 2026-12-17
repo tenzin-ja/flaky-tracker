@@ -1,7 +1,7 @@
 [project]
 name = "flaky-tracker"
 version = "0.1.0"
-description = "A GitHub App that detects flaky tests from CI results and explains failures on pull requests."
+description = "A GitHub App that detects flaky tests from CI results and comments the evidence on pull requests."
 readme = "README.md"
 requires-python = ">=3.13"
 license = "MIT"
