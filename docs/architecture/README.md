@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-15
+updated: 2026-12-17
 milestone: M0
 ---
 
@@ -28,7 +28,7 @@ product behavior has been implemented yet.
 | CI: lint, format, types, migration check, tests, image build | Implemented | `.github/workflows/ci.yml` |
 | JUnit XML fixtures | Implemented (no parser uses them yet) | `tests/fixtures/junit/` |
 | GitHub webhook fixtures | Implemented (no webhook code uses them yet) | `tests/fixtures/webhooks/` |
-| GitHub App and LLM settings | Partial: read from the environment, unused | `config/settings.py` |
+| GitHub App and flake detection settings | Partial: read from the environment, unused | `config/settings.py` |
 | Webhook endpoint and signature verification | Planned | — |
 | Data model (installations, runs, results, comments) | Planned | — |
 | GitHub API client | Planned | — |
@@ -120,7 +120,6 @@ None are active in the code. A development GitHub App is registered and
 installed on the `flaky-playground` test repository, but nothing in this
 repository handles its webhooks yet. `GITHUB_APP_CLIENT_ID`,
 `GITHUB_APP_PRIVATE_KEY_PATH` and `GITHUB_WEBHOOK_SECRET` are read but unused.
-`LLM_API_KEY` and `LLM_MODEL` are read but unused.
 
 ## Security in place
 
@@ -153,8 +152,6 @@ Not yet in place: webhook signature verification, request size limits and
   comments.
 - No crash recovery exists, because no work is processed.
 - No deployment: the image is built in CI but not pushed or run anywhere.
-- `DESIGN.md` still describes RFC rev. 4. RFC rev. 5 is accepted, and the two
-  are reconciled during M0.
 
 ## Keeping this document current
 

@@ -104,7 +104,7 @@ CELERY_TASK_ACKS_LATE = True  # re-deliver a task if the worker dies mid-task
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1  # take one task at a time
 CELERY_TASK_TIME_LIMIT = 300
 
-# --- GitHub App (empty until the App is registered in Week 0) -----------------
+# --- GitHub App (empty until you register one) --------------------------------
 
 GITHUB_APP_CLIENT_ID = env.str("GITHUB_APP_CLIENT_ID", default="")
 GITHUB_APP_PRIVATE_KEY_PATH = env.path(
@@ -112,15 +112,11 @@ GITHUB_APP_PRIVATE_KEY_PATH = env.path(
 )
 GITHUB_WEBHOOK_SECRET = env.str("GITHUB_WEBHOOK_SECRET", default="")
 
-# --- LLM explanations (skipped when no key is set) ----------------------------
-
-LLM_API_KEY = env.str("LLM_API_KEY", default="")
-LLM_MODEL = env.str("LLM_MODEL", default="")
-
 # --- Flaky detection ----------------------------------------------------------
 
 FLAKY_WINDOW_DAYS = env.int("FLAKY_WINDOW_DAYS", default=30)
 FLAKY_MIN_EVENTS = env.int("FLAKY_MIN_EVENTS", default=1)
+FLAKY_MIN_OBSERVATIONS = env.int("FLAKY_MIN_OBSERVATIONS", default=3)
 
 # --- Logging ------------------------------------------------------------------
 
