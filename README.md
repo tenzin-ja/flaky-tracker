@@ -67,13 +67,16 @@ running the worker outside Docker.
 ```text
 config/          Django project: settings, URLs, Celery app, WSGI
 core/            Shared pieces (health check)
+webhooks/        Installations, repositories and webhook deliveries (models only)
+ingest/          Workflow runs, artifacts, tests and results (models only)
+detection/       Flake events (models only)
+comments/        Pull request comments (models only)
 tests/           pytest suite
   fixtures/      Sample JUnit XML reports and GitHub webhook payloads
 docs/            RFC, decision records and the implemented architecture
 ```
 
-Feature apps (webhooks, ingestion, detection, comments) are added milestone by
-milestone; see [RFC 0001](docs/rfcs/0001-flaky-tracker-v1.md).
+The feature apps are filled in milestone by milestone; see [RFC 0001](docs/rfcs/0001-flaky-tracker-v1.md).
 
 ## License
 

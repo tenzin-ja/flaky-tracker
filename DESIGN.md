@@ -251,8 +251,10 @@ ingested.
   even when their payload lists an open PR.
 - **Current head check:** `GET /repos/{o}/{r}/pulls/{n}`. If `head.sha` differs
   from the run's `head_sha`, store the results but don't touch the comment.
+- **Section heading:** the run's `workflow_name`. It's only for display: names can
+  change and two workflows can share one, so `workflow_id` identifies the section.
 - **Section ordering:** each section (per workflow) records `head_sha`,
-  `run_id`, `run_attempt` and `run_started_at`. Replace it only if the incoming
+  `workflow_run`, `run_attempt` and `run_started_at`. Replace it only if the incoming
   run is for the current head **and** (the section shows an older head, **or**
   the incoming `(run_started_at, run_attempt)` is newer).
 - **Concurrency:** hold a Postgres advisory lock on `(repo, pr)` while reading
@@ -270,7 +272,7 @@ ingested.
   "⚠️ test report missing (setup link)"; "⚠️ report rejected: <reason>";
   "⚠️ report partially processed: <reason>". An attempt whose tests weren't
   re-run leaves the section as it is.
-- **Escaping:** test names and other report text go inside code spans or blocks
+- **Escaping:** test names, workflow names and other report text go inside code spans or blocks
   with backticks escaped; `@` becomes `@​` so nobody gets pinged; no raw
   HTML or auto-linked URLs from report content.
 
@@ -303,14 +305,22 @@ was recorded. The README's setup docs state this limit.
 | `installation.created` | create the installation and the repositories listed in the payload |
 | `installation.deleted` | delete the installation (cascades to all data); drop its cached token |
 | `installation.suspend` / `unsuspend` | set or clear `suspended_at`; drop its cached token |
-| `installation_repositories.added` | create or reactivate the listed repositories |
+| `installation_repositories.added` | create the listed repositories |
 | `installation_repositories.removed` | delete the listed repositories and their data |
 
 **Fail closed.** The lists can be incomplete when the repository selection
 changes, and v1 doesn't resync everything. If our records and an event disagree,
 check access with GitHub before processing; if that fails, don't process. A
-`process_run` for an inactive repo or a suspended installation stops at the claim
+`process_run` for a deleted repo or a suspended installation stops at the claim
 without writing results.
+
+**A repository row means the App has access.** There is no inactive state. So:
+
+- A `workflow_run` event for a repository without a row can be a late delivery
+  that arrived after the removal. Create the row only after GitHub confirms access.
+- If a repository is deleted while its run is being processed, the final write
+  matches nothing, and saving results fails on a foreign key. The task treats
+  both as "repository gone" and stops without retrying.
 
 ---
 
@@ -319,30 +329,34 @@ without writing results.
 Django models; migrations are generated from them. Every model is registered in
 the admin. `→` means a foreign key (`on_delete=CASCADE` unless noted).
 
-**Draft:** models, constraints and indexes are settled in M1, before the first
-migration. This list only reflects what rev. 5 needs.
+**Naming:** `run_id` always means GitHub's run ID, which every attempt of a run
+shares. A foreign key to `WorkflowRun`, which is one attempt, is always named
+`workflow_run` (column `workflow_run_id`). In the same way, `comment_id` always
+means GitHub's comment ID, and a foreign key to `PrComment` is named `pr_comment`.
 
 ```
+-- webhooks
 Installation
   id (GitHub installation id, PK), account_login, suspended_at (null), created_at
 
 Repository
-  id (GitHub repo id, PK), installation →, full_name, default_branch,
-  is_private, active, created_at
+  id (GitHub repo id, PK), installation →, full_name, is_private, created_at
 
 Delivery
-  guid (PK), event, action, installation_id (null), received_at
+  guid (PK), event, action, installation_id (null, not a foreign key), received_at
 
-WorkflowRun
-  id (PK), repo →, run_id, run_attempt, workflow_id, workflow_path,
-  event, head_sha, head_branch, pr_number (null), run_started_at, conclusion,
+-- ingest
+WorkflowRun                                       -- one row per attempt
+  id (PK), repo →, run_id, run_attempt, workflow_id, workflow_name,
+  event, head_sha, pr_number (null), run_started_at,
   status (pending|processing|processed|partial|unsupported|rejected|failed),
-  claimed_at (null), attempts, diagnostic_code (null), created_at
+  claimed_at (null), attempts, diagnostic_code ("" if none), created_at
   UNIQUE (run_id, run_attempt)
+  CHECK (run_attempt >= 1)
   INDEX (status, created_at)                     -- sweep
 
 Artifact
-  id (GitHub artifact id, PK), run →, name, suite, attempt,
+  id (GitHub artifact id, PK), workflow_run →, name, suite, attempt,
   size_bytes, status (complete|rejected|partial), reject_reason, processed_at
 
 Test
@@ -351,34 +365,46 @@ Test
   UNIQUE (repo, workflow_id, suite, key_hash)
 
 TestResult
-  id (PK), test →, run →, artifact →, outcome (passed|failed|skipped),
-  passed_count, failed_count, skipped_count, duration_ms,
-  occurred_at (= run.run_started_at), group_key
-  UNIQUE (test, run)
+  id (PK), test →, workflow_run →, artifact →, outcome (passed|failed|skipped),
+  passed_count, failed_count, skipped_count, duration_ms (null),
+  occurred_at (= workflow_run.run_started_at), group_key
+  UNIQUE (test, workflow_run)
   INDEX (test, occurred_at DESC)                  -- prior observations
   INDEX (test, group_key)                         -- flake detection
 
+-- detection
 FlakeEvent
   id (PK), test →, group_key, occurred_at
   UNIQUE (test, group_key)
   INDEX (test, occurred_at DESC)
 
+-- comments
 PrComment
   id (PK), repo →, pr_number, comment_id (null), updated_at
   UNIQUE (repo, pr_number)
 
 PrCommentSection
-  id (PK), comment →, workflow_id, head_sha, run →, run_started_at,
+  id (PK), pr_comment →, workflow_id, head_sha, workflow_run →, run_started_at,
   run_attempt, body_markdown
-  UNIQUE (comment, workflow_id)
+  UNIQUE (pr_comment, workflow_id)
 ```
 
 **Outcome rule:** `outcome = failed` if `failed_count > 0`, else `passed` if
 `passed_count > 0`, else `skipped`.
 
-**Run outcome:** `diagnostic_code` is a short fixed code that explains the
-status, never report content. "Tests not re-run" and "report missing" (§5.4) must
-be distinguishable; how they map to `status` is settled with the M1 schema.
+**Run outcome:** `status` says whether the work is finished, and
+`diagnostic_code`, a short fixed code, says why it ended that way. It never holds
+report content. Both cases without a report (§5.4) are finished work, so only the
+code differs:
+
+| Case | `status` | `diagnostic_code` |
+| --- | --- | --- |
+| Tests not re-run | `processed` | `tests_not_rerun` |
+| Report missing | `processed` | `report_missing` |
+
+**Repeated artifacts:** GitHub can list an earlier attempt's artifact again with
+the same ID. The suffix check (§5.4) skips it. If that check ever fails, the
+primary key rejects the second row.
 
 **Retention:** the sweep command (§9) deletes `TestResult` rows with
 `occurred_at` older than 90 days in bounded batches, and flake events with them.
@@ -452,9 +478,9 @@ Not in v1 (RFC §16, F1). The section number is kept so references stay valid.
 ([ADR 0005](docs/decisions/0005-recorded-run-recovery.md)):
 
 - The claim is one conditional update. It matches only a `pending` run, or a
-  `processing` run whose claim is stale, in an active repository whose
-  installation isn't suspended. It sets `processing` and `claimed_at`, and
-  commits before any network call. If it matches nothing, the task does nothing.
+  `processing` run whose claim is stale, and only if the installation isn't
+  suspended. It sets `processing` and `claimed_at`, and commits before any
+  network call. If it matches nothing, the task does nothing.
 - The final write matches only if the run is still `processing` with the **same
   `claimed_at`** this task set. If it matches nothing, a newer execution owns the
   run and the result is discarded.
@@ -474,7 +500,7 @@ aren't enforced with `--pool=solo`, so crash tests run in a Linux container.
 **Already configured:** `CELERY_TASK_ACKS_LATE`,
 `CELERY_WORKER_PREFETCH_MULTIPLIER = 1`, `CELERY_TASK_TIME_LIMIT = 300`.
 
-**Idempotency:** the claim, `Artifact.status`, `UNIQUE (test, run)`, `UNIQUE
+**Idempotency:** the claim, `Artifact.status`, `UNIQUE (test, workflow_run)`, `UNIQUE
 (test, group_key)` on flake events, and the comment marker lookup.
 
 **Testing tasks:** call the task functions directly against the test database,
