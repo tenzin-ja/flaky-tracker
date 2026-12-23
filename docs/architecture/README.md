@@ -1,6 +1,6 @@
 ---
-updated: 2026-12-17
-milestone: M0
+updated: 2026-12-22
+milestone: M1
 ---
 
 # Architecture (as implemented)
@@ -11,8 +11,8 @@ target design. Planned behavior lives in
 [`DESIGN.md`](../../DESIGN.md) (exact specs). Decisions and their status live
 in [`docs/decisions/`](../decisions/README.md).
 
-**Current stage:** project scaffold only. No GitHub integration, data model or
-product behavior has been implemented yet.
+**Current stage:** project scaffold and data model. No GitHub integration or
+product behavior has been implemented yet, so nothing writes to the tables.
 
 ## Status at a glance
 
@@ -20,8 +20,9 @@ product behavior has been implemented yet.
 | --- | --- | --- |
 | Django project (settings, URLs, WSGI) | Implemented | `config/` |
 | Health check `GET /healthz` | Implemented | `core/views.py` |
-| Django admin | Implemented (built-in models only) | `/admin/` |
-| PostgreSQL connection | Implemented (no app models yet) | `DATABASE_URL` |
+| Django admin | Implemented (built-in and project models) | `/admin/` |
+| PostgreSQL connection | Implemented | `DATABASE_URL` |
+| Data model (installations, runs, results, comments) | Implemented (nothing writes to it yet) | `webhooks/`, `ingest/`, `detection/`, `comments/` |
 | Celery app with Redis broker | Implemented (no tasks) | `config/celery.py`, `config/settings.py` |
 | Container image (gunicorn) | Implemented | `Dockerfile` |
 | Local Postgres 18 and Redis 8 | Implemented | `docker-compose.yml` |
@@ -30,7 +31,6 @@ product behavior has been implemented yet.
 | GitHub webhook fixtures | Implemented (no webhook code uses them yet) | `tests/fixtures/webhooks/` |
 | GitHub App and flake detection settings | Partial: read from the environment, unused | `config/settings.py` |
 | Webhook endpoint and signature verification | Planned | — |
-| Data model (installations, runs, results, comments) | Planned | — |
 | GitHub API client | Planned | — |
 | Artifact download and JUnit parsing | Planned | — |
 | Flake detection and verdicts | Planned | — |
@@ -43,7 +43,7 @@ product behavior has been implemented yet.
 ```mermaid
 flowchart LR
     client["HTTP client<br/>(browser, load balancer)"] -->|"GET /healthz, /admin/"| web["web<br/>gunicorn + Django"]
-    web --> pg[("PostgreSQL<br/>Django built-in tables only")]
+    web --> pg[("PostgreSQL<br/>built-in and project tables")]
     worker["worker<br/>Celery"] -->|consumes| redis[("Redis<br/>broker")]
     web -. "can enqueue<br/>(no tasks yet)" .-> redis
 ```
@@ -70,14 +70,23 @@ config/
   wsgi.py       entry point for gunicorn
 core/
   views.py      healthz view
+webhooks/       models: Installation, Repository, Delivery
+ingest/         models: WorkflowRun, Artifact, Test, TestResult
+detection/      model: FlakeEvent
+comments/       models: PrComment, PrCommentSection
 tests/
   test_health.py   /healthz responds, rejects POST
   test_setup.py    database reachable, no missing migrations, Celery reads Django settings
+  test_schema.py   unique constraints, cascades, foreign key naming, admin registration
   test_webhook_fixtures.py  webhook fixtures are sanitized and have the needed fields
   fixtures/junit/  sample and malicious JUnit XML reports
   fixtures/webhooks/  sanitized GitHub webhook payloads
 manage.py
 ```
+
+Each feature app has `models.py`, `admin.py` and its own `migrations/`. Their
+models depend on each other in one direction: `webhooks` ← `ingest` ←
+`detection` and `comments` (`comments` also uses `webhooks`).
 
 ## Request flow
 
@@ -93,9 +102,16 @@ It is a **liveness** check (the process is serving requests), not a
 ## Persistence
 
 - **PostgreSQL:** configured from `DATABASE_URL`. After `migrate`, it holds
-  only Django's built-in tables (auth, admin, sessions, content types). The
-  project has no models or migrations of its own. Primary keys default to
-  `BigAutoField`.
+  Django's built-in tables (auth, admin, sessions, content types) and the
+  project's ten tables. Fields, constraints and indexes are listed in
+  [`DESIGN.md` §6](../../DESIGN.md#6-data-model).
+  - Installations, repositories, artifacts and deliveries use GitHub's own ID as
+    primary key. The other tables use an automatic `BigAutoField`.
+  - Unique constraints reject repeats: a delivery, a run attempt, an artifact, a
+    test's result in one attempt, a flake event in one group, a PR's comment and
+    a workflow's section in it.
+  - Deleting an installation or repository deletes all its data. Delivery
+    records stay, because they aren't linked by a foreign key.
 - **Redis:** Celery broker only (`REDIS_URL`). No result backend is configured.
 - **Static files:** collected into the image at build time and served by
   WhiteNoise.

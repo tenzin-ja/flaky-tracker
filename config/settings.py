@@ -27,6 +27,10 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "core",
+    "webhooks",
+    "ingest",
+    "detection",
+    "comments",
 ]
 
 MIDDLEWARE = [
