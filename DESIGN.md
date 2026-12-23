@@ -103,9 +103,10 @@ returns; the worker does the slow work.
 
 ### 5.2 Receiving webhooks
 
-1. Reject bodies over **5 MB**. Read the **raw body** before parsing JSON.
+1. Reject bodies over **5 MB** (413). Read the **raw body** before parsing JSON.
 2. HMAC-SHA256 over the raw body with the webhook secret; compare it to
-   `X-Hub-Signature-256` with `hmac.compare_digest`. Mismatch → 401.
+   `X-Hub-Signature-256` with `hmac.compare_digest`. Mismatch, or no secret configured → 401.
+   Signed, but no valid delivery GUID or not a JSON object → 400.
 3. Route by `X-GitHub-Event`:
    - `workflow_run` with `action == "completed"`: continue.
    - `installation`, `installation_repositories`: lifecycle handling (§5.8).

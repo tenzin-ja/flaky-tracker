@@ -62,6 +62,10 @@ TEMPLATES = [
     },
 ]
 
+# --- Request limits ---------------------------------------------------------
+
+DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024  # largest webhook body we accept
+
 # --- Database ---------------------------------------------------------------
 
 DATABASES = {

@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-22
+updated: 2026-12-23
 milestone: M1
 ---
 
@@ -11,8 +11,9 @@ target design. Planned behavior lives in
 [`DESIGN.md`](../../DESIGN.md) (exact specs). Decisions and their status live
 in [`docs/decisions/`](../decisions/README.md).
 
-**Current stage:** project scaffold and data model. No GitHub integration or
-product behavior has been implemented yet, so nothing writes to the tables.
+**Current stage:** project scaffold, data model and a webhook endpoint that
+verifies GitHub's signature and records each delivery once. Runs aren't recorded
+or processed yet.
 
 ## Status at a glance
 
@@ -22,15 +23,15 @@ product behavior has been implemented yet, so nothing writes to the tables.
 | Health check `GET /healthz` | Implemented | `core/views.py` |
 | Django admin | Implemented (built-in and project models) | `/admin/` |
 | PostgreSQL connection | Implemented | `DATABASE_URL` |
-| Data model (installations, runs, results, comments) | Implemented (nothing writes to it yet) | `webhooks/`, `ingest/`, `detection/`, `comments/` |
+| Data model (installations, runs, results, comments) | Implemented (only `Delivery` is written so far) | `webhooks/`, `ingest/`, `detection/`, `comments/` |
 | Celery app with Redis broker | Implemented (no tasks) | `config/celery.py`, `config/settings.py` |
 | Container image (gunicorn) | Implemented | `Dockerfile` |
 | Local Postgres 18 and Redis 8 | Implemented | `docker-compose.yml` |
 | CI: lint, format, types, migration check, tests, image build | Implemented | `.github/workflows/ci.yml` |
 | JUnit XML fixtures | Implemented (no parser uses them yet) | `tests/fixtures/junit/` |
-| GitHub webhook fixtures | Implemented (no webhook code uses them yet) | `tests/fixtures/webhooks/` |
-| GitHub App and flake detection settings | Partial: read from the environment, unused | `config/settings.py` |
-| Webhook endpoint and signature verification | Planned | — |
+| GitHub webhook fixtures | Implemented (used by the endpoint's tests) | `tests/fixtures/webhooks/` |
+| GitHub App and flake detection settings | Partial: only the webhook secret is used | `config/settings.py` |
+| Webhook endpoint `POST /webhooks/github` | Partial: verifies, dedupes and records completed-run deliveries | `webhooks/views.py`, `signatures.py`, `deliveries.py` |
 | GitHub API client | Planned | — |
 | Artifact download and JUnit parsing | Planned | — |
 | Flake detection and verdicts | Planned | — |
@@ -43,12 +44,13 @@ product behavior has been implemented yet, so nothing writes to the tables.
 ```mermaid
 flowchart LR
     client["HTTP client<br/>(browser, load balancer)"] -->|"GET /healthz, /admin/"| web["web<br/>gunicorn + Django"]
+    github["GitHub"] -->|"POST /webhooks/github"| web
     web --> pg[("PostgreSQL<br/>built-in and project tables")]
     worker["worker<br/>Celery"] -->|consumes| redis[("Redis<br/>broker")]
     web -. "can enqueue<br/>(no tasks yet)" .-> redis
 ```
 
-GitHub is not connected: there is no webhook route and no outbound API call.
+GitHub can send webhooks to the app. There is no outbound API call yet.
 
 **Processes** (one image for both):
 
@@ -64,13 +66,16 @@ GitHub is not connected: there is no webhook route and no outbound API call.
 ```text
 config/
   settings.py   all settings, read from environment variables (.env in development)
-  urls.py       /admin/ and /healthz
+  urls.py       /admin/, /healthz and /webhooks/github
   celery.py     Celery app; reads CELERY_* Django settings; autodiscovers tasks
   __init__.py   loads the Celery app when Django starts, so views can enqueue tasks
   wsgi.py       entry point for gunicorn
 core/
   views.py      healthz view
 webhooks/       models: Installation, Repository, Delivery
+  views.py      GitHub webhook endpoint
+  signatures.py    checks that GitHub signed the request body
+  deliveries.py    records a delivery, or reports that it's a repeat
 ingest/         models: WorkflowRun, Artifact, Test, TestResult
 detection/      model: FlakeEvent
 comments/       models: PrComment, PrCommentSection
@@ -79,6 +84,8 @@ tests/
   test_setup.py    database reachable, no missing migrations, Celery reads Django settings
   test_schema.py   unique constraints, cascades, foreign key naming, admin registration
   test_webhook_fixtures.py  webhook fixtures are sanitized and have the needed fields
+  test_webhook_view.py      endpoint limits, routing and status codes
+  test_webhook_security.py  signatures and repeated deliveries
   fixtures/junit/  sample and malicious JUnit XML reports
   fixtures/webhooks/  sanitized GitHub webhook payloads
 manage.py
@@ -98,6 +105,18 @@ reaches a view.
 `/healthz` returns `{"status": "ok"}` without touching the database or Redis.
 It is a **liveness** check (the process is serving requests), not a
 **readiness** check (its dependencies work).
+
+`/webhooks/github` skips the CSRF check, because the signature proves who sent
+the request. It checks, in order:
+
+| Request | Response |
+| --- | --- |
+| Body over 5 MB | 413 |
+| Missing or wrong signature, or no webhook secret configured | 401 |
+| Signed, but no valid delivery ID or not a JSON object | 400 |
+| Anything except `workflow_run` with action `completed` | 204, not recorded |
+| New delivery | 202, after its `Delivery` row is committed |
+| Repeated delivery | 200, not recorded again |
 
 ## Persistence
 
@@ -132,10 +151,10 @@ recovery sweep.
 
 ## External integrations
 
-None are active in the code. A development GitHub App is registered and
-installed on the `flaky-playground` test repository, but nothing in this
-repository handles its webhooks yet. `GITHUB_APP_CLIENT_ID`,
-`GITHUB_APP_PRIVATE_KEY_PATH` and `GITHUB_WEBHOOK_SECRET` are read but unused.
+**GitHub webhooks (incoming):** a development GitHub App is registered and
+installed on the `flaky-playground` test repository. Its webhooks are verified
+with `GITHUB_WEBHOOK_SECRET`. `GITHUB_APP_CLIENT_ID` and
+`GITHUB_APP_PRIVATE_KEY_PATH` are read but unused.
 
 ## Security in place
 
@@ -150,8 +169,11 @@ repository handles its webhooks yet. `GITHUB_APP_CLIENT_ID`,
 - `defusedxml` is installed, and fixtures for entity-expansion and external-
   entity attacks exist, but no code parses XML yet.
 
-Not yet in place: webhook signature verification, request size limits and
-`manage.py check --deploy` in CI.
+- Webhooks are accepted only with a valid HMAC-SHA256 signature of the raw body,
+  compared in constant time. Without a configured secret, all are rejected.
+- Request bodies are limited to 5 MB.
+
+Not yet in place: `manage.py check --deploy` in CI.
 
 ## Reliability in place
 

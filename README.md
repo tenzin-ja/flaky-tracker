@@ -67,7 +67,7 @@ running the worker outside Docker.
 ```text
 config/          Django project: settings, URLs, Celery app, WSGI
 core/            Shared pieces (health check)
-webhooks/        Installations, repositories and webhook deliveries (models only)
+webhooks/        GitHub webhook endpoint; installations, repositories and deliveries
 ingest/          Workflow runs, artifacts, tests and results (models only)
 detection/       Flake events (models only)
 comments/        Pull request comments (models only)
