@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-23
+updated: 2026-12-27
 milestone: M1
 ---
 
@@ -12,8 +12,8 @@ target design. Planned behavior lives in
 in [`docs/decisions/`](../decisions/README.md).
 
 **Current stage:** project scaffold, data model and a webhook endpoint that
-verifies GitHub's signature and records each delivery once. Runs aren't recorded
-or processed yet.
+verifies GitHub's signature, records each delivery once and saves the
+repositories the App is installed on. Runs aren't recorded or processed yet.
 
 ## Status at a glance
 
@@ -23,7 +23,7 @@ or processed yet.
 | Health check `GET /healthz` | Implemented | `core/views.py` |
 | Django admin | Implemented (built-in and project models) | `/admin/` |
 | PostgreSQL connection | Implemented | `DATABASE_URL` |
-| Data model (installations, runs, results, comments) | Implemented (only `Delivery` is written so far) | `webhooks/`, `ingest/`, `detection/`, `comments/` |
+| Data model (installations, runs, results, comments) | Implemented (only the `webhooks/` tables are written so far) | `webhooks/`, `ingest/`, `detection/`, `comments/` |
 | Celery app with Redis broker | Implemented (no tasks) | `config/celery.py`, `config/settings.py` |
 | Container image (gunicorn) | Implemented | `Dockerfile` |
 | Local Postgres 18 and Redis 8 | Implemented | `docker-compose.yml` |
@@ -31,7 +31,7 @@ or processed yet.
 | JUnit XML fixtures | Implemented (no parser uses them yet) | `tests/fixtures/junit/` |
 | GitHub webhook fixtures | Implemented (used by the endpoint's tests) | `tests/fixtures/webhooks/` |
 | GitHub App and flake detection settings | Partial: only the webhook secret is used | `config/settings.py` |
-| Webhook endpoint `POST /webhooks/github` | Partial: verifies, dedupes and records completed-run deliveries | `webhooks/views.py`, `signatures.py`, `deliveries.py` |
+| Webhook endpoint `POST /webhooks/github` | Partial: verifies, dedupes, records completed-run deliveries and saves repositories; uninstall, suspend and removal are ignored | `webhooks/views.py`, `signatures.py`, `deliveries.py`, `installations.py` |
 | GitHub API client | Planned | — |
 | Artifact download and JUnit parsing | Planned | — |
 | Flake detection and verdicts | Planned | — |
@@ -76,6 +76,7 @@ webhooks/       models: Installation, Repository, Delivery
   views.py      GitHub webhook endpoint
   signatures.py    checks that GitHub signed the request body
   deliveries.py    records a delivery, or reports that it's a repeat
+  installations.py  saves an installation and its repositories
 ingest/         models: WorkflowRun, Artifact, Test, TestResult
 detection/      model: FlakeEvent
 comments/       models: PrComment, PrCommentSection
@@ -86,6 +87,7 @@ tests/
   test_webhook_fixtures.py  webhook fixtures are sanitized and have the needed fields
   test_webhook_view.py      endpoint limits, routing and status codes
   test_webhook_security.py  signatures and repeated deliveries
+  test_webhook_installations.py  installation events save the right rows, in any order
   fixtures/junit/  sample and malicious JUnit XML reports
   fixtures/webhooks/  sanitized GitHub webhook payloads
 manage.py
@@ -114,8 +116,8 @@ the request. It checks, in order:
 | Body over 5 MB | 413 |
 | Missing or wrong signature, or no webhook secret configured | 401 |
 | Signed, but no valid delivery ID or not a JSON object | 400 |
-| Anything except `workflow_run` with action `completed` | 204, not recorded |
-| New delivery | 202, after its `Delivery` row is committed |
+| Anything except `workflow_run.completed`, `installation.created` and `installation_repositories.added` | 204, not recorded |
+| New delivery | 202, after its `Delivery` row, and any installation and repositories, are committed together |
 | Repeated delivery | 200, not recorded again |
 
 ## Persistence
@@ -186,7 +188,7 @@ Not yet in place: `manage.py check --deploy` in CI.
 
 ## Known limitations
 
-- Nothing user-facing works yet: the service can't receive events or post
+- Nothing user-facing works yet: the service doesn't process runs or post
   comments.
 - No crash recovery exists, because no work is processed.
 - No deployment: the image is built in CI but not pushed or run anywhere.

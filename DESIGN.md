@@ -303,11 +303,22 @@ was recorded. The README's setup docs state this limit.
 
 | Event | Action |
 | --- | --- |
-| `installation.created` | create the installation and the repositories listed in the payload |
+| `installation.created` | create or update the installation and the repositories listed in the payload |
 | `installation.deleted` | delete the installation (cascades to all data); drop its cached token |
 | `installation.suspend` / `unsuspend` | set or clear `suspended_at`; drop its cached token |
-| `installation_repositories.added` | create the listed repositories |
+| `installation_repositories.added` | same, for the repositories added |
 | `installation_repositories.removed` | delete the listed repositories and their data |
+
+**Late and repeated events.** Events can arrive in any order, and a reinstall
+gives the same repositories a new installation ID. So `created` and `added` both
+save the installation from their own payload, and a repository that already has a
+row is updated (installation, name, visibility) and keeps its history. The
+delivery and the rows are saved in one transaction.
+
+**Known gap.** The signed event is trusted without asking GitHub, so a late event
+from an old installation can point a repository back to it until the next event.
+GitHub issues no token for a removed installation, so its runs can't be
+processed in the meantime. The access check below comes with the API client.
 
 **Fail closed.** The lists can be incomplete when the repository selection
 changes, and v1 doesn't resync everything. If our records and an event disagree,

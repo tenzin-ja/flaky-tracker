@@ -85,6 +85,18 @@ def test_installation_matches_the_designed_permissions() -> None:
     assert payload["installation"]["events"] == ["workflow_run"]
 
 
+def test_added_repository_belongs_to_the_same_installation() -> None:
+    created = load("installation.created.json")
+    added = load("installation_repositories.added.json")
+
+    assert added["action"] == "added"
+    assert added["installation"]["id"] == created["installation"]["id"]
+    assert added["installation"]["account"]["login"]
+    [repository] = added["repositories_added"]
+    assert repository.keys() == created["repositories"][0].keys()
+    assert repository["id"] != created["repositories"][0]["id"]
+
+
 def test_run_id_is_too_big_for_a_32_bit_integer() -> None:
 
     run = load("workflow_run.completed.success.json")["workflow_run"]
