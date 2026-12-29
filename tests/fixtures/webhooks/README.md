@@ -1,12 +1,13 @@
 # GitHub webhook fixtures
 
-Real deliveries captured from a development GitHub App on 2026-12-15 and 16,
+Real deliveries captured from a development GitHub App on 2026-12-15, 16 and 27,
 then sanitized. The fields, nesting and value types are exactly what GitHub sent.
 
 | File | `X-GitHub-Event` | What it is |
 | --- | --- | --- |
 | `ping.json` | `ping` | Sent when the App's webhook is created. No `action`. |
 | `installation.created.json` | `installation` | The App was installed on one repository. |
+| `installation_repositories.added.json` | `installation_repositories` | The same installation was given access to a second repository. |
 | `workflow_run.requested.json` | `workflow_run` | A run was queued: `conclusion` is `null`. Must be ignored. |
 | `workflow_run.completed.success.json` | `workflow_run` | The same run, finished with all tests passing. |
 | `workflow_run.completed.failure.json` | `workflow_run` | A different run of the same commit, finished with a failing test. |

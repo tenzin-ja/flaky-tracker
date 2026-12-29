@@ -11,6 +11,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from webhooks.deliveries import record_delivery
+from webhooks.installations import save_installation
 from webhooks.signatures import verify_signature
 
 logger = logging.getLogger(__name__)
@@ -40,9 +41,19 @@ def github_webhook(request: HttpRequest) -> HttpResponse:
 
     event = request.headers.get("X-GitHub-Event", "")
     action = payload.get("action")
-    if event != "workflow_run" or action != "completed":
-        return HttpResponse(status=204)
+    repositories: list[dict[str, Any]] | None = None
+    match event, action:
+        case "workflow_run", "completed":
+            pass
+        case "installation", "created":
+            repositories = payload["repositories"]
+        case "installation_repositories", "added":
+            repositories = payload["repositories_added"]
+        case _:
+            return HttpResponse(status=204)
 
+    # One transaction: if saving fails, the delivery isn't recorded either, so it
+    # can be redelivered.
     with transaction.atomic():
         is_new = record_delivery(
             guid=guid,
@@ -50,6 +61,8 @@ def github_webhook(request: HttpRequest) -> HttpResponse:
             action=action,
             installation_id=_installation_id(payload),
         )
+        if is_new and repositories is not None:
+            save_installation(payload["installation"], repositories)
 
     logger.info("Webhook delivery %s: %s", guid, "recorded" if is_new else "already recorded")
     return HttpResponse(status=202 if is_new else 200)
