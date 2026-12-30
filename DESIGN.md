@@ -144,8 +144,9 @@ which merge commit a `pull_request` run tested.
    (installation tokens).
 2. **Installation token:**
    `POST /app/installations/{installation_id}/access_tokens` → token valid about
-   1 h. Cache it in Redis per installation until 5 min before expiry. Delete the
-   cache entry on suspend or uninstall.
+   1 h. For now, request a new one for each run. After deployment, cache it in
+   Redis per installation until 5 min before expiry, and delete the cache entry
+   on suspend or uninstall.
 
 ### 5.4 Test reports
 

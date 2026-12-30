@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-27
+updated: 2026-12-29
 milestone: M1
 ---
 
@@ -11,9 +11,10 @@ target design. Planned behavior lives in
 [`DESIGN.md`](../../DESIGN.md) (exact specs). Decisions and their status live
 in [`docs/decisions/`](../decisions/README.md).
 
-**Current stage:** project scaffold, data model and a webhook endpoint that
+**Current stage:** project scaffold, data model, a webhook endpoint that
 verifies GitHub's signature, records each delivery once and saves the
-repositories the App is installed on. Runs aren't recorded or processed yet.
+repositories the App is installed on, and a GitHub API client that nothing calls
+yet. Runs aren't recorded or processed yet.
 
 ## Status at a glance
 
@@ -30,9 +31,9 @@ repositories the App is installed on. Runs aren't recorded or processed yet.
 | CI: lint, format, types, migration check, tests, image build | Implemented | `.github/workflows/ci.yml` |
 | JUnit XML fixtures | Implemented (no parser uses them yet) | `tests/fixtures/junit/` |
 | GitHub webhook fixtures | Implemented (used by the endpoint's tests) | `tests/fixtures/webhooks/` |
-| GitHub App and flake detection settings | Partial: only the webhook secret is used | `config/settings.py` |
+| GitHub App and flake detection settings | Partial: the flake detection settings are unused | `config/settings.py` |
 | Webhook endpoint `POST /webhooks/github` | Partial: verifies, dedupes, records completed-run deliveries and saves repositories; uninstall, suspend and removal are ignored | `webhooks/views.py`, `signatures.py`, `deliveries.py`, `installations.py` |
-| GitHub API client | Planned | — |
+| GitHub API client | Partial: authentication, requests and pagination; no retries, rate-limit handling or token cache | `githubapp/` |
 | Artifact download and JUnit parsing | Planned | — |
 | Flake detection and verdicts | Planned | — |
 | PR comments | Planned | — |
@@ -50,7 +51,8 @@ flowchart LR
     web -. "can enqueue<br/>(no tasks yet)" .-> redis
 ```
 
-GitHub can send webhooks to the app. There is no outbound API call yet.
+GitHub can send webhooks to the app. The API client exists, but neither process
+calls it yet.
 
 **Processes** (one image for both):
 
@@ -77,6 +79,9 @@ webhooks/       models: Installation, Repository, Delivery
   signatures.py    checks that GitHub signed the request body
   deliveries.py    records a delivery, or reports that it's a repeat
   installations.py  saves an installation and its repositories
+githubapp/      GitHub API client (no models)
+  auth.py       signs the App's JWT and trades it for an installation token
+  client.py     sends requests, logs failures and follows pagination
 ingest/         models: WorkflowRun, Artifact, Test, TestResult
 detection/      model: FlakeEvent
 comments/       models: PrComment, PrCommentSection
@@ -88,6 +93,8 @@ tests/
   test_webhook_view.py      endpoint limits, routing and status codes
   test_webhook_security.py  signatures and repeated deliveries
   test_webhook_installations.py  installation events save the right rows, in any order
+  test_github_auth.py       App JWT and installation tokens
+  test_github_client.py     request failures, logging and pagination
   fixtures/junit/  sample and malicious JUnit XML reports
   fixtures/webhooks/  sanitized GitHub webhook payloads
 manage.py
@@ -155,8 +162,13 @@ recovery sweep.
 
 **GitHub webhooks (incoming):** a development GitHub App is registered and
 installed on the `flaky-playground` test repository. Its webhooks are verified
-with `GITHUB_WEBHOOK_SECRET`. `GITHUB_APP_CLIENT_ID` and
-`GITHUB_APP_PRIVATE_KEY_PATH` are read but unused.
+with `GITHUB_WEBHOOK_SECRET`.
+
+**GitHub REST API (outgoing):** `githubapp/` signs a JWT with the App's private
+key (`GITHUB_APP_CLIENT_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`) and trades it for an
+installation token, which can reach only that installation's repositories. It
+requests a new token each time. Requests time out after 10 seconds. A failed one
+is logged with its status code and raises `GitHubError`; nothing is retried.
 
 ## Security in place
 
